@@ -123,7 +123,7 @@ To provide a recommendation, visit the following [User Voice page](https://feedb
 
 ## Contributing
 
-Maintainers: see the [MSAL dependency maintenance guide](./docs/maintenance-harness.md) for sample CI coverage, protected lab prerequisites and the manual updater.
+Maintainers: see the [MSAL dependency maintenance guide](./docs/maintenance-harness.md) for sample CI coverage, protected lab prerequisites and the weekly updater.
 
 This project welcomes contributions and suggestions.  Most contributions require you to agree to a
 Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us

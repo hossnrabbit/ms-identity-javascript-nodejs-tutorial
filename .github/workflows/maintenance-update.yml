@@ -1,6 +1,8 @@
 name: MSAL dependency maintenance
 
 on:
+  schedule:
+    - cron: '17 8 * * 1'
   workflow_dispatch:
     inputs:
       mode:
@@ -20,9 +22,9 @@ concurrency:
 jobs:
   candidate:
     if: >-
-      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
-      ((inputs.mode == 'upstream' && github.repository == 'Azure-Samples/ms-identity-javascript-nodejs-tutorial' && github.repository_id == '310706878' && !github.event.repository.fork) ||
-       (inputs.mode == 'fork-test' && github.repository == 'hossnrabbit/ms-identity-javascript-nodejs-tutorial' && github.repository_id == '1498175422' && github.event.repository.fork))
+      github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event.repository.default_branch == 'main') &&
+      (((github.event_name == 'schedule' || inputs.mode == 'upstream') && github.repository == 'Azure-Samples/ms-identity-javascript-nodejs-tutorial' && github.repository_id == '310706878') ||
+       ((github.event_name == 'schedule' || inputs.mode == 'fork-test') && github.repository == 'hossnrabbit/ms-identity-javascript-nodejs-tutorial' && github.repository_id == '1498175422'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -103,7 +105,13 @@ jobs:
         run: |
           bash scripts/maintenance/apply-patch.sh "$RUNNER_TEMP/candidate/candidate.patch"
           node scripts/maintenance/cli.mjs validate
-          TEST_COMMIT="$GITHUB_SHA" node .github/scripts/sample-ci.mjs
+      - name: Build and test; compare production audits to the exact trusted base
+        env:
+          MAINTENANCE_AUDIT_BASE: ${{ runner.temp }}/audit-base
+          TEST_COMMIT: ${{ github.sha }}
+        run: |
+          git worktree add --detach "$MAINTENANCE_AUDIT_BASE" "$GITHUB_SHA"
+          node .github/scripts/sample-ci.mjs
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -174,10 +182,10 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
-          MODE: ${{ inputs.mode }}
+          IS_FORK: ${{ github.repository_id == '1498175422' }}
           FORK_APP_SLUG: ${{ vars.FORK_MAINTENANCE_APP_SLUG }}
         run: |
-          if [ "$MODE" = upstream ]; then
+          if [ "$IS_FORK" = false ]; then
             test "$APP_SLUG" = id4s-sample-maintenance-automation
           else
             test -n "$FORK_APP_SLUG" && test "$APP_SLUG" = "$FORK_APP_SLUG" && test "$APP_SLUG" != id4s-sample-maintenance-automation || exit 1

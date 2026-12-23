@@ -1,6 +1,8 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
+import { compareAudits } from './audit-delta.mjs';
 
 // Keep the wrapper first: the chapter apps install it via a local file link.
 const projects = [
@@ -20,10 +22,10 @@ mkdirSync(output, { recursive: true });
 for (const [scenario, cwd, kind] of projects) {
     const report = { scenario, node: process.version, commit: process.env.TEST_COMMIT || null };
     const windows = process.platform === 'win32';
-    function npm(stage, args, capture = false) {
+    function npm(stage, args, capture = false, directory = cwd) {
         report.stage = stage;
         const run = spawnSync(windows ? 'cmd.exe' : 'npm', windows ? ['/d', '/c', 'npm.cmd', ...args] : args, {
-            cwd, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit', maxBuffer: 32 * 1024 * 1024
+            cwd: directory, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit', maxBuffer: 32 * 1024 * 1024
         });
         report.exitCode = run.status;
         if (run.error) throw new Error('command could not complete');
@@ -35,7 +37,16 @@ for (const [scenario, cwd, kind] of projects) {
     console.log(`::group::${scenario}`);
     try {
         npm('install', ['ci']);
-        npm('audit', ['audit', '--omit=dev']);
+        if (process.env.MAINTENANCE_AUDIT_BASE) {
+            const args = ['audit', '--omit=dev', '--package-lock-only', '--audit-level=info', '--json'];
+            const audit = directory => {
+                const stdout = npm('audit', args, true, directory);
+                return { stdout, status: report.exitCode };
+            };
+            report.auditDelta = compareAudits(audit(resolve(process.env.MAINTENANCE_AUDIT_BASE, cwd)), audit(cwd));
+        } else {
+            npm('audit', ['audit', '--omit=dev']);
+        }
         npm('build', scenario === 'wrapper' || kind === 'build-only'
             ? ['run', 'build'] : ['run', 'build', '--if-present']);
         if (kind === 'build-only') {
@@ -43,9 +54,17 @@ for (const [scenario, cwd, kind] of projects) {
         } else {
             let counts;
             if (kind.startsWith('jest')) {
-                const raw = npm('tests', ['--silent', 'test', '--', '--runInBand', '--json'], true);
+                const temp = mkdtempSync(resolve(tmpdir(), 'sample-jest-'));
+                const file = resolve(temp, 'report.json');
                 let result;
-                try { result = JSON.parse(raw); } catch { throw new Error('missing or malformed Jest report'); }
+                try {
+                    npm('tests', ['--silent', 'test', '--', '--runInBand', '--json', '--outputFile',
+                        windows ? `"${file}"` : file], true);
+                    try { result = JSON.parse(readFileSync(file, 'utf8')); }
+                    catch { throw new Error('missing or malformed Jest report'); }
+                } finally {
+                    rmSync(temp, { recursive: true, force: true });
+                }
                 const cases = (result?.testResults ?? []).flatMap(s => s.assertionResults ?? []);
                 counts = {
                     passed: cases.filter(c => c.status === 'passed').length,
@@ -66,8 +85,7 @@ for (const [scenario, cwd, kind] of projects) {
                 throw new Error('no passing required tests');
             }
         }
-        // An audit finding must fail CI without hiding independent functional results.
-        if (report.auditExitCode !== 0) {
+        if (report.auditDelta ? report.auditDelta.regressions.length : report.auditExitCode !== 0) {
             report.stage = 'audit';
             report.exitCode = report.auditExitCode;
             throw new Error('command failed');
@@ -77,7 +95,7 @@ for (const [scenario, cwd, kind] of projects) {
         report.status = 'FAIL';
         // Never publish command output, stacks, assertion values, env, or HTTP traffic.
         const reasons = ['command could not complete', 'command failed', 'missing or malformed Jest report',
-            'test command failed', 'no passing required tests'];
+            'test command failed', 'no passing required tests', 'invalid npm audit evidence'];
         report.reason = reasons.includes(error.message) ? error.message : 'invalid result';
         process.exitCode = 1;
     }
