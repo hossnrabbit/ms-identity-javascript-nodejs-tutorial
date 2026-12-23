@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 
 // Keep the wrapper first: the chapter apps install it via a local file link.
@@ -43,9 +44,17 @@ for (const [scenario, cwd, kind] of projects) {
         } else {
             let counts;
             if (kind.startsWith('jest')) {
-                const raw = npm('tests', ['--silent', 'test', '--', '--runInBand', '--json'], true);
+                const temp = mkdtempSync(resolve(tmpdir(), 'sample-jest-'));
+                const file = resolve(temp, 'report.json');
                 let result;
-                try { result = JSON.parse(raw); } catch { throw new Error('missing or malformed Jest report'); }
+                try {
+                    npm('tests', ['--silent', 'test', '--', '--runInBand', '--json', '--outputFile',
+                        windows ? `"${file}"` : file], true);
+                    try { result = JSON.parse(readFileSync(file, 'utf8')); }
+                    catch { throw new Error('missing or malformed Jest report'); }
+                } finally {
+                    rmSync(temp, { recursive: true, force: true });
+                }
                 const cases = (result?.testResults ?? []).flatMap(s => s.assertionResults ?? []);
                 counts = {
                     passed: cases.filter(c => c.status === 'passed').length,
