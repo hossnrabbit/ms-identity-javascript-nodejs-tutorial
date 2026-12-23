@@ -105,7 +105,13 @@ jobs:
         run: |
           bash scripts/maintenance/apply-patch.sh "$RUNNER_TEMP/candidate/candidate.patch"
           node scripts/maintenance/cli.mjs validate
-          TEST_COMMIT="$GITHUB_SHA" node .github/scripts/sample-ci.mjs
+      - name: Build and test; compare production audits to the exact trusted base
+        env:
+          MAINTENANCE_AUDIT_BASE: ${{ runner.temp }}/audit-base
+          TEST_COMMIT: ${{ github.sha }}
+        run: |
+          git worktree add --detach "$MAINTENANCE_AUDIT_BASE" "$GITHUB_SHA"
+          node .github/scripts/sample-ci.mjs
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

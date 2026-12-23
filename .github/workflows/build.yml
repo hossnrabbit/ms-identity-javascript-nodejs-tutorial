@@ -28,7 +28,7 @@ jobs:
           node-version: ${{ matrix.node }}
           package-manager-cache: false
       - run: |
-          node --test scripts/maintenance/maintenance.test.mjs build/live-gate.test.mjs
+          node --test scripts/maintenance/maintenance.test.mjs build/live-gate.test.mjs .github/scripts/audit-delta.test.mjs
           bash scripts/maintenance/test-patch.sh
 
   build:
