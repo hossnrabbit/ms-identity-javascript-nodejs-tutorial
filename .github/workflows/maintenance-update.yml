@@ -97,6 +97,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
       - env:
           MAINTENANCE_PLAN: ${{ runner.temp }}/candidate/plan.json
+          GH_TOKEN: ${{ github.token }}
         run: |
           bash scripts/maintenance/apply-patch.sh "$RUNNER_TEMP/candidate/candidate.patch"
           node scripts/maintenance/cli.mjs validate
