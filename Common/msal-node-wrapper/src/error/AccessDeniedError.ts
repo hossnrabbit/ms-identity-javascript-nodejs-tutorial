@@ -28,7 +28,11 @@ export class AccessDeniedError extends AuthError {
     account?: AccountInfo;
 
     constructor(errorCode: string, errorMessage?: string, route?: string, account?: AccountInfo) {
-        super(errorCode, errorMessage);
+        super(errorCode, "");
+        if (errorMessage) {
+            this.errorMessage = errorMessage;
+            this.message = `${errorCode}: ${errorMessage}`;
+        }
         this.name = "AccessDeniedError";
         this.status = Number(errorCode);
         this.route = route;
