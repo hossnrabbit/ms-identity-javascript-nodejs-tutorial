@@ -54,6 +54,7 @@ jobs:
         run: |
           node scripts/maintenance/cli.mjs apply
           node scripts/maintenance/cli.mjs validate
+          jq -r '.migrations[] | "Applied `\(.id)` to `\(.file)`"' "$MAINTENANCE_PLAN" >> "$GITHUB_STEP_SUMMARY"
           mkdir "$RUNNER_TEMP/candidate"
           git diff --binary --output="$RUNNER_TEMP/candidate/candidate.patch" HEAD
           cp "$MAINTENANCE_PLAN" "$RUNNER_TEMP/candidate/plan.json"
@@ -190,6 +191,9 @@ jobs:
           branch=$(git branch --show-current)
           gh auth setup-git
           git push origin "HEAD:refs/heads/$branch"
+          body="$RUNNER_TEMP/upgrade-pr.md"
+          echo "Validated candidate $(git rev-parse HEAD), based on $GITHUB_SHA. [Plan, build matrix and evidence]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Protected live validation pending; human review required." > "$body"
+          jq -r 'if (.migrations | length) > 0 then "\nCompatibility changes:", (.migrations[] | "- `\(.id)` in `\(.file)`") else empty end' "$RUNNER_TEMP/candidate/plan.json" >> "$body"
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title 'Update direct MSAL dependencies' \
-            --body "Validated candidate $(git rev-parse HEAD), based on $GITHUB_SHA. [Plan, build matrix and evidence]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Protected live validation pending; human review required."
+            --body-file "$body"

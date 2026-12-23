@@ -7,6 +7,7 @@ import { NODE, COMMON, WRAPPER, BFF, discover, lockPath } from './policy.mjs';
 import { overlap, plan } from './evidence.mjs';
 import { apply, snapshot, validate } from './worktree.mjs';
 import { auditDocument } from './diff-policy.mjs';
+import { sourceChanges } from './source-migrations.mjs';
 
 const repo = 'example/samples', sha = 'a'.repeat(40);
 const consumer = '1-Authentication/1-sign-in/App/package.json', target = '../../../Common/msal-node-wrapper';
@@ -205,20 +206,32 @@ test('implementation and independent validation: exact content, wrapper snapshot
             mkdirSync(dirname(f), { recursive: true });
             writeFileSync(f, JSON.stringify(data, null, 2) + '\n');
         }
+        const errorFile = 'Common/msal-node-wrapper/src/error/InteractionRequiredError.ts';
+        const oldSource = '    super(errorCode, errorMessage, subError);\n    this.name = "InteractionRequiredError";\n';
+        mkdirSync(dirname(errorFile), { recursive: true });
+        writeFileSync(errorFile, oldSource);
         git('add', '.');
         git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
             'commit', '-qm', 'fixture');
         const base = snapshot();
-        const official = await plan(base.documents, base.baseSha, repo, feed());
+        const official = await plan(base.documents, base.baseSha, repo, feed('7.0.0'), true, base.sources);
         assert.equal(official.status, 'update', official.reason);
         apply(base, official, 'plan.json');
-        const independent = await plan(base.documents, base.baseSha, repo, feed(), false);
+        const independent = await plan(base.documents, base.baseSha, repo, feed('7.0.0'), false, base.sources);
         const verify = () => validate(base, official, independent, 'plan.json');
         verify();
-        assert.equal(JSON.parse(readFileSync(BFF)).dependencies[NODE], '^2.0.0');
+        assert.equal(JSON.parse(readFileSync(BFF)).dependencies[NODE], '^7.0.0');
+        const migrated = readFileSync(errorFile, 'utf8');
+        assert.match(migrated, /this\.subError = subError/);
+        assert.match(migrated, /this\.name = "InteractionRequiredError"/);
+        assert.deepEqual(sourceChanges({ [errorFile]: migrated }, official.updates).recipes, []);
+        assert.throws(() => sourceChanges({ [errorFile]: oldSource.repeat(2) }, official.updates), /Ambiguous/);
+        writeFileSync(errorFile, migrated + 'unexpected();\n');
+        assert.throws(verify, /Unexpected candidate content/);
+        writeFileSync(errorFile, migrated);
         const linked = JSON.parse(readFileSync(lockPath(consumer))).packages;
-        assert.equal(linked[target].dependencies[NODE], '2.0.0');
-        assert.equal(linked[`${target}/node_modules/${NODE}`].version, '2.0.0');
+        assert.equal(linked[target].dependencies[NODE], '7.0.0');
+        assert.equal(linked[`${target}/node_modules/${NODE}`].version, '7.0.0');
         const badLock = JSON.parse(readFileSync(lockPath(BFF)));
         badLock.packages['node_modules/jsonwebtoken'].version = '9.0.3';
         assert.throws(() => auditDocument(lockPath(BFF), badLock, base.documents, independent), /Out-of-scope/);
@@ -234,7 +247,7 @@ test('implementation and independent validation: exact content, wrapper snapshot
         rmSync('unexpected');
         verify();
         const forged = structuredClone(official);
-        forged.evidence.releases[`${NODE}@2.0.0`].release = 'https://example.invalid';
+        forged.evidence.releases[`${NODE}@7.0.0`].release = 'https://example.invalid';
         assert.throws(() => validate(base, forged, independent, 'plan.json'), /independently verified/);
     } finally {
         process.chdir(original);

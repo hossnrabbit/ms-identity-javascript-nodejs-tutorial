@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Only data files may enter a trusted publisher checkout. Never install from them here.
+# Validate candidate content independently after this path and operation check.
 set -euo pipefail
 patch=${1:?candidate patch required}
 git apply --index -- "$patch"
@@ -9,6 +9,8 @@ test -n "$files"
 while IFS= read -r file; do
   case "$file" in
     Common/msal-node-wrapper/package.json|Common/msal-node-wrapper/package-lock.json|\
+    Common/msal-node-wrapper/src/error/AccessDeniedError.ts|Common/msal-node-wrapper/src/error/InteractionRequiredError.ts|\
+    Common/msal-node-wrapper/src/utils/UrlUtils.ts|\
     5-AdvancedScenarios/1-call-graph-bff/App/package.json|5-AdvancedScenarios/1-call-graph-bff/App/package-lock.json|\
     1-Authentication/1-sign-in/App/package-lock.json|2-Authorization/1-call-graph/App/package-lock.json|\
     4-AccessControl/1-app-roles/App/package-lock.json|4-AccessControl/2-security-groups/App/package-lock.json) ;;
