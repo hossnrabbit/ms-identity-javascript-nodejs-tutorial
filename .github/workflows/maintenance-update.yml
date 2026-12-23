@@ -1,6 +1,8 @@
 name: MSAL dependency maintenance
 
 on:
+  schedule:
+    - cron: '17 8 * * 1'
   workflow_dispatch:
     inputs:
       mode:
@@ -20,9 +22,9 @@ concurrency:
 jobs:
   candidate:
     if: >-
-      github.ref == 'refs/heads/main' && github.event.repository.default_branch == 'main' &&
-      ((inputs.mode == 'upstream' && github.repository == 'Azure-Samples/ms-identity-javascript-nodejs-tutorial' && github.repository_id == '310706878' && !github.event.repository.fork) ||
-       (inputs.mode == 'fork-test' && github.repository == 'hossnrabbit/ms-identity-javascript-nodejs-tutorial' && github.repository_id == '1498175422' && github.event.repository.fork))
+      github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event.repository.default_branch == 'main') &&
+      (((github.event_name == 'schedule' || inputs.mode == 'upstream') && github.repository == 'Azure-Samples/ms-identity-javascript-nodejs-tutorial' && github.repository_id == '310706878') ||
+       ((github.event_name == 'schedule' || inputs.mode == 'fork-test') && github.repository == 'hossnrabbit/ms-identity-javascript-nodejs-tutorial' && github.repository_id == '1498175422'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
@@ -174,10 +176,10 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
-          MODE: ${{ inputs.mode }}
+          IS_FORK: ${{ github.repository_id == '1498175422' }}
           FORK_APP_SLUG: ${{ vars.FORK_MAINTENANCE_APP_SLUG }}
         run: |
-          if [ "$MODE" = upstream ]; then
+          if [ "$IS_FORK" = false ]; then
             test "$APP_SLUG" = id4s-sample-maintenance-automation
           else
             test -n "$FORK_APP_SLUG" && test "$APP_SLUG" = "$FORK_APP_SLUG" && test "$APP_SLUG" != id4s-sample-maintenance-automation || exit 1
