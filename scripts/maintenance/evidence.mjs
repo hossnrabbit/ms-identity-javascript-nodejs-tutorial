@@ -1,6 +1,5 @@
 import { check, compare, discover, names, NODE, COMMON, project, stable, version } from './policy.mjs';
 import { isDeepStrictEqual } from 'node:util';
-import { sourceChanges } from './source-migrations.mjs';
 
 const upstream = 'AzureAD/microsoft-authentication-library-for-js';
 const github = 'https://api.github.com';
@@ -160,17 +159,14 @@ export async function overlap(repo, files, read = fetchJson) {
     return null;
 }
 
-export async function plan(documents, baseSha, repo, read = fetchJson, checkPRs = true, sources = {}) {
+export async function plan(documents, baseSha, repo, read = fetchJson, checkPRs = true) {
     const result = { schema: 1, baseSha, repository: repo, status: 'blocked', reason: '', files: [], updates: [], evidence: {} };
     try {
         repository(repo);
         result.inventory = discover(documents);
         result.evidence = await acquire(read);
         const { files, updates } = project(documents, result.evidence.latest, result.evidence.releases);
-        const migration = sourceChanges(sources, updates);
-        files.push(...Object.keys(migration.files));
-        files.sort();
-        Object.assign(result, { files, updates, migrations: migration.recipes });
+        Object.assign(result, { files, updates });
         if (!files.length) return { ...result, status: 'skip', reason: 'Direct locked dependencies are up to date' };
         const pr = checkPRs && await overlap(repo, files, read);
         return pr ? { ...result, status: 'skip', reason: `Open PR #${pr} overlaps`, overlappingPR: pr }

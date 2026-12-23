@@ -51,10 +51,10 @@ jobs:
       - if: steps.plan.outputs.status == 'update'
         env:
           MAINTENANCE_PLAN: ${{ runner.temp }}/plan.json
+          GH_TOKEN: ${{ github.token }}
         run: |
           node scripts/maintenance/cli.mjs apply
           node scripts/maintenance/cli.mjs validate
-          jq -r '.migrations[] | "Applied `\(.id)` to `\(.file)`"' "$MAINTENANCE_PLAN" >> "$GITHUB_STEP_SUMMARY"
           mkdir "$RUNNER_TEMP/candidate"
           git diff --binary --output="$RUNNER_TEMP/candidate/candidate.patch" HEAD
           cp "$MAINTENANCE_PLAN" "$RUNNER_TEMP/candidate/plan.json"
@@ -73,9 +73,81 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  validate:
+  diagnose:
     needs: candidate
     if: needs.candidate.outputs.status == 'update'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22.x
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate
+      - env:
+          MAINTENANCE_AUDIT_BASE: ${{ runner.temp }}/audit-base
+          MAINTENANCE_DIAGNOSIS: 'true'
+        run: |
+          bash scripts/maintenance/apply-patch.sh "$RUNNER_TEMP/candidate/candidate.patch"
+          git worktree add --detach "$MAINTENANCE_AUDIT_BASE" "$GITHUB_SHA"
+          node scripts/maintenance/diagnose.mjs "$RUNNER_TEMP/evidence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: compatibility-evidence
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: error
+          retention-days: 7
+
+  agents:
+    needs: diagnose
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      copilot-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: candidate
+          path: ${{ runner.temp }}/candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: compatibility-evidence
+          path: ${{ runner.temp }}/evidence
+      - name: Install verified Copilot CLI
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --silent --show-error -o copilot.tgz https://github.com/github/copilot-cli/releases/download/v1.0.129/copilot-linux-x64.tar.gz
+          echo 'b505a3226876543e5f24a20fe00916b80ece8d349a78e7ab6d37dcb368bddf87  copilot.tgz' | sha256sum -c -
+          mkdir copilot-bin
+          tar -xzf copilot.tgz -C copilot-bin
+          test -x copilot-bin/copilot
+          echo "$RUNNER_TEMP/copilot-bin" >> "$GITHUB_PATH"
+      - name: AI planner and implementer
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PUBLIC_SAMPLE: ${{ github.event.repository.private == false }}
+        run: node scripts/maintenance/run-agents.mjs "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/agent-edits.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ai-repair
+          path: ${{ runner.temp }}/agent-edits.json
+          if-no-files-found: error
+          retention-days: 7
+
+  validate:
+    needs: agents
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -102,6 +174,11 @@ jobs:
         run: |
           bash scripts/maintenance/apply-patch.sh "$RUNNER_TEMP/candidate/candidate.patch"
           node scripts/maintenance/cli.mjs validate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ai-repair
+          path: ${{ runner.temp }}/repair
+      - run: node scripts/maintenance/agent-edits.mjs "$RUNNER_TEMP/repair/agent-edits.json"
       - name: Build and test; compare production audits to the exact trusted base
         env:
           MAINTENANCE_AUDIT_BASE: ${{ runner.temp }}/audit-base
@@ -134,6 +211,10 @@ jobs:
         with:
           name: candidate
           path: ${{ runner.temp }}/candidate
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ai-repair
+          path: ${{ runner.temp }}/repair
       - name: Recheck trusted base, release evidence and overlapping PRs
         id: verify
         env:
@@ -150,6 +231,7 @@ jobs:
           diff -u <(jq -S . "$MAINTENANCE_PLAN") <(jq -S . "$RUNNER_TEMP/candidate/plan.json")
           bash scripts/maintenance/apply-patch.sh "$RUNNER_TEMP/candidate/candidate.patch"
           node scripts/maintenance/cli.mjs validate
+          node scripts/maintenance/agent-edits.mjs "$RUNNER_TEMP/repair/agent-edits.json"
           git switch -c "maintenance/msal-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           git config user.name 'Sample dependency maintenance'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
@@ -158,7 +240,8 @@ jobs:
           import { appendFileSync, readFileSync } from 'node:fs';
           import { overlap } from './scripts/maintenance/evidence.mjs';
           const plan = JSON.parse(readFileSync(process.env.MAINTENANCE_PLAN));
-          const duplicate = await overlap(process.env.GITHUB_REPOSITORY, plan.files);
+          const repair = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/repair/agent-edits.json`));
+          const duplicate = await overlap(process.env.GITHUB_REPOSITORY, [...plan.files, ...repair.plan.map(c => c.path)]);
           if (duplicate) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Skipped publication: PR #${duplicate} now overlaps.\n`);
           else appendFileSync(process.env.GITHUB_OUTPUT, 'publish=true\n');
           JS
@@ -191,9 +274,6 @@ jobs:
           branch=$(git branch --show-current)
           gh auth setup-git
           git push origin "HEAD:refs/heads/$branch"
-          body="$RUNNER_TEMP/upgrade-pr.md"
-          echo "Validated candidate $(git rev-parse HEAD), based on $GITHUB_SHA. [Plan, build matrix and evidence]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Protected live validation pending; human review required." > "$body"
-          jq -r 'if (.migrations | length) > 0 then "\nCompatibility changes:", (.migrations[] | "- `\(.id)` in `\(.file)`") else empty end' "$RUNNER_TEMP/candidate/plan.json" >> "$body"
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title 'Update direct MSAL dependencies' \
-            --body-file "$body"
+            --body "Validated candidate $(git rev-parse HEAD), based on $GITHUB_SHA. [Plan, build matrix and evidence]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Protected live validation pending; human review required."

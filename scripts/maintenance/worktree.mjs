@@ -4,7 +4,6 @@ import { relative, resolve, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { check, lockPath, project } from './policy.mjs';
 import { auditDocument } from './diff-policy.mjs';
-import { sourceChanges, sourcePaths } from './source-migrations.mjs';
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
 const zero = text => text.split('\0').filter(Boolean);
@@ -23,12 +22,7 @@ export function snapshot() {
         texts[file] = text;
         documents[file] = JSON.parse(text);
     }
-    const sources = {};
-    for (const file of sourcePaths.filter(f => tree.has(f))) {
-        check(tree.get(file).startsWith('100644 blob '), `Expected regular tracked source: ${file}`);
-        sources[file] = git('show', `${baseSha}:${file}`);
-    }
-    return { baseSha, texts, documents, sources };
+    return { baseSha, texts, documents };
 }
 function render(text, before, after) {
     const indent = /\n([ \t]+)"/.exec(text)?.[1];
@@ -42,12 +36,9 @@ export function expected(base, candidate) {
         'Expected update plan for current HEAD');
     const { latest, releases } = candidate.evidence;
     const { next, files, updates } = project(base.documents, latest, releases);
-    const migration = sourceChanges(base.sources, updates);
-    check(files.length && isDeepStrictEqual([...files, ...Object.keys(migration.files)].sort(), candidate.files) &&
-        isDeepStrictEqual(migration.recipes, candidate.migrations) && isDeepStrictEqual(updates, candidate.updates),
+    check(files.length && isDeepStrictEqual(files, candidate.files) && isDeepStrictEqual(updates, candidate.updates),
         'Plan file list or update operations differ from baseline policy');
-    return { ...Object.fromEntries(files.map(f => [f, render(base.texts[f], base.documents[f], next[f])])),
-        ...migration.files };
+    return Object.fromEntries(files.map(f => [f, render(base.texts[f], base.documents[f], next[f])]));
 }
 function safeFile(file) {
     const absolute = resolve(file);
@@ -82,7 +73,7 @@ export function validate(base, candidate, independentlyPlanned, planFile) {
             safeFile(f);
             const text = cached ? git('show', `:${f}`) : readFileSync(f, 'utf8').replace(/\r\n/g, '\n');
             check(text === files[f], `Unexpected candidate content: ${f}`);
-            if (Object.hasOwn(base.documents, f)) auditDocument(f, JSON.parse(text), base.documents, independentlyPlanned);
+            auditDocument(f, JSON.parse(text), base.documents, independentlyPlanned);
             changed.push(f);
         }
         if (!cached) check(isDeepStrictEqual(changed.sort(), Object.keys(files).sort()), 'Incomplete candidate diff');

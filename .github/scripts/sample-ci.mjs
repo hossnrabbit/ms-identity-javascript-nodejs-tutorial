@@ -66,6 +66,10 @@ for (const [scenario, cwd, kind] of projects) {
                     rmSync(temp, { recursive: true, force: true });
                 }
                 const cases = (result?.testResults ?? []).flatMap(s => s.assertionResults ?? []);
+                if (process.env.MAINTENANCE_DIAGNOSIS) {
+                    report.failedSuites = (result?.testResults ?? []).filter(s => s.status === 'failed')
+                        .map(s => s.name.slice(resolve(cwd).length + 1)).filter(p => /^[\w./-]+\.(js|ts)$/.test(p));
+                }
                 counts = {
                     passed: cases.filter(c => c.status === 'passed').length,
                     failed: cases.filter(c => c.status === 'failed').length,
