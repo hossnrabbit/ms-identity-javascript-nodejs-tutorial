@@ -73,78 +73,25 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  diagnose:
+  infer:
     needs: candidate
     if: needs.candidate.outputs.status == 'update'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: 22.x
-          package-manager-cache: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: candidate
-          path: ${{ runner.temp }}/candidate
-      - env:
-          MAINTENANCE_AUDIT_BASE: ${{ runner.temp }}/audit-base
-          MAINTENANCE_DIAGNOSIS: 'true'
-        run: |
-          bash scripts/maintenance/apply-patch.sh "$RUNNER_TEMP/candidate/candidate.patch"
-          git worktree add --detach "$MAINTENANCE_AUDIT_BASE" "$GITHUB_SHA"
-          node scripts/maintenance/diagnose.mjs "$RUNNER_TEMP/evidence"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: compatibility-evidence
-          path: ${{ runner.temp }}/evidence
-          if-no-files-found: error
-          retention-days: 7
-
-  agents:
-    needs: diagnose
-    runs-on: ubuntu-latest
-    timeout-minutes: 35
     permissions:
       contents: read
       copilot-requests: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: candidate
-          path: ${{ runner.temp }}/candidate
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: compatibility-evidence
-          path: ${{ runner.temp }}/evidence
-      - name: Install verified Copilot CLI
-        run: |
-          cd "$RUNNER_TEMP"
-          curl --fail --location --silent --show-error -o copilot.tgz https://github.com/github/copilot-cli/releases/download/v1.0.129/copilot-linux-x64.tar.gz
-          echo 'b505a3226876543e5f24a20fe00916b80ece8d349a78e7ab6d37dcb368bddf87  copilot.tgz' | sha256sum -c -
-          mkdir copilot-bin
-          tar -xzf copilot.tgz -C copilot-bin
-          test -x copilot-bin/copilot
-          echo "$RUNNER_TEMP/copilot-bin" >> "$GITHUB_PATH"
-      - name: AI planner and implementer
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PUBLIC_SAMPLE: ${{ github.event.repository.private == false }}
-        run: node scripts/maintenance/run-agents.mjs "$RUNNER_TEMP/candidate" "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/agent-edits.json"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: ai-repair
-          path: ${{ runner.temp }}/agent-edits.json
-          if-no-files-found: error
-          retention-days: 7
+    uses: ./.github/workflows/maintenance-repair.yml
+    with:
+      proposal: initial-ai-repair
+
+  agents:
+    needs: infer
+    permissions:
+      contents: read
+      copilot-requests: write
+    uses: ./.github/workflows/maintenance-repair.yml
+    with:
+      previous: initial-ai-repair
+      proposal: ai-repair
 
   validate:
     needs: agents
