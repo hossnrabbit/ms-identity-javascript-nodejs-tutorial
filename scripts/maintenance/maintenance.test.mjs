@@ -80,6 +80,25 @@ test('real inventory: wrapper/node+common, BFF/node, four directory links; no ta
 test('no-op uses locked version rather than treating a semver range as an exact version', async () => {
     assert.equal((await run(fixture(), feed('1.0.0'))).status, 'skip');
 });
+test('a measured audit regression tries one verified older update, never an unaudited fallback', async () => {
+    const read = url => url.startsWith('https://registry.npmjs.org/') && !new URL(url).pathname.slice(1).includes('/')
+        ? { name: decodeURIComponent(new URL(url).pathname.slice(1)), versions: { '2.0.0': {}, '1.9.0': {}, '1.8.0': {} } }
+        : feed()(url);
+    const seen = [];
+    const selected = await plan(fixture(), sha, repo, read, true, (_, p) => {
+        seen.push(p.updates[0].to);
+        return p.updates[0].to === '2.0.0';
+    });
+    assert.equal(selected.status, 'update', selected.reason);
+    assert.deepEqual(seen, ['2.0.0', '1.9.0']);
+    assert.equal(selected.evidence.auditFallbackFrom[NODE], '2.0.0');
+    assert.equal(selected.evidence.latest[NODE], '1.9.0');
+    assert.equal((await plan(fixture(), sha, repo, read, true, () => true)).status, 'blocked');
+    let attempts = 0;
+    const missing = await plan(fixture(), sha, repo, read, true, () => { attempts++; throw Error('audit unavailable'); });
+    assert.equal(missing.status, 'blocked');
+    assert.equal(attempts, 1);
+});
 test('only a latest release 404 retries once with the preceding stable npm version', async () => {
     const latest = '2.0.0', previous = '1.10.0';
     const read = (status, missingPrevious = false) => async url => {

@@ -3,6 +3,7 @@
  * Licensed under the MIT License.
  */
 
+import { IUri, UrlString } from "@azure/msal-common";
 import { Request } from "express";
 
 export class UrlUtils {
@@ -14,11 +15,19 @@ export class UrlUtils {
      * @returns {string}
      */
     static ensureAbsoluteUrl = (url: string, protocol: string, host: string): string => {
-        if (!url) throw new TypeError("Expected a non-empty URL");
-        if (/^[a-z][a-z\d+.-]*:/i.test(url)) return url;
-        if (url.startsWith("//")) return `${protocol}:${url}`;
-        if (url.startsWith("www")) return `${protocol}://${url}`;
-        return `${protocol}://${host}${UrlUtils.enforceLeadingSlash(url)}`;
+        const urlComponents: IUri = new UrlString(url).getUrlComponents();
+
+        if (!urlComponents.Protocol) {
+            if (!urlComponents.HostNameAndPort && !url.startsWith("www")) {
+                if (!url.startsWith("/")) {
+                    return protocol + "://" + host + "/" + url;
+                }
+                return protocol + "://" + host + url;
+            }
+            return protocol + "://" + url;
+        } else {
+            return url;
+        }
     };
 
     /**
@@ -51,9 +60,8 @@ export class UrlUtils {
      * @returns {string}
      */
     static getPathFromUrl = (url: string): string => {
-        if (!url) throw new TypeError("Expected a non-empty URL");
-        const { pathname } = new URL(url, "http://localhost");
-        return `/${pathname.split("/").filter(Boolean).join("/")}`;
+        const urlComponents: IUri = new UrlString(url).getUrlComponents();
+        return `/${urlComponents.PathSegments.join("/")}`;
     };
 
     /**

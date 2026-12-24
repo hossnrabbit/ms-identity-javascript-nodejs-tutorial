@@ -28,6 +28,13 @@ for (const [scenario, cwd, kind] of projects) {
             cwd: directory, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit', maxBuffer: 32 * 1024 * 1024
         });
         report.exitCode = run.status;
+        if (process.env.MAINTENANCE_DIAGNOSIS && capture && stage === 'tests' && run.status !== 0) {
+            const log = `${run.stderr}\n${run.stdout}`;
+            report.diagnosticCodes = [...new Set(log.match(/\b(?:ERR_[A-Z_]+|MODULE_NOT_FOUND|TS\d{4}|SyntaxError|TypeError|ReferenceError)\b/g) || [])];
+            report.syntax = [...new Set(log.match(/Cannot use import statement outside a module|Unexpected token 'export'|Jest encountered an unexpected token/g) || [])];
+            report.modules = [...new Set([...log.matchAll(/node_modules\/(@azure\/[\w-]+\/[\w./-]+\.(?:m?js|cjs))\b/g)]
+                .map(m => m[1]))].slice(0, 12);
+        }
         if (run.error) throw new Error('command could not complete');
         if (stage === 'audit') report.auditExitCode = run.status;
         else if (!capture && run.status !== 0) throw new Error('command failed');
@@ -66,6 +73,12 @@ for (const [scenario, cwd, kind] of projects) {
                     rmSync(temp, { recursive: true, force: true });
                 }
                 const cases = (result?.testResults ?? []).flatMap(s => s.assertionResults ?? []);
+                if (process.env.MAINTENANCE_DIAGNOSIS) {
+                    report.failedSuites = (result?.testResults ?? []).filter(s => s.status === 'failed')
+                        .map(s => s.name.slice(resolve(cwd).length + 1)).filter(p => /^[\w./-]+\.(js|ts)$/.test(p));
+                    report.failedTests = cases.filter(c => c.status === 'failed' && /^[\w .,:'-]{1,160}$/.test(c.title))
+                        .map(c => c.title).slice(0, 20);
+                }
                 counts = {
                     passed: cases.filter(c => c.status === 'passed').length,
                     failed: cases.filter(c => c.status === 'failed').length,

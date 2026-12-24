@@ -38,6 +38,15 @@ async function manifestAt(api, path, sha, read) {
     return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 }
 
+async function preceding(name, v, read, requireLatest = false) {
+    const index = await read(`${registry}/${encodeURIComponent(name)}`);
+    check(index.name === name && Object.hasOwn(index.versions, v) && (!requireLatest || index['dist-tags']?.latest === v),
+        `Inconsistent npm version index for ${name}@${v}`);
+    const [previous] = Object.keys(index.versions).filter(s => stable.test(s) && compare(s, v) < 0).sort((a, b) => compare(b, a));
+    check(previous, `No previous stable npm version for ${name}@${v}`);
+    return previous;
+}
+
 async function release(name, selector, read) {
     check(names.includes(name), 'Unknown identity package');
     if (selector !== 'latest') version(selector);
@@ -62,11 +71,7 @@ async function release(name, selector, read) {
         rel = await read(`${api}/releases/tags/${tag}`);
     } catch (error) {
         if (selector !== 'latest' || error.status !== 404) throw error;
-        const index = await read(`${registry}/${encodeURIComponent(name)}`);
-        check(index.name === name && Object.hasOwn(index.versions, v) && index['dist-tags']?.latest === v,
-            `Inconsistent npm version index for ${name}@${v}`);
-        const [previous] = Object.keys(index.versions).filter(s => stable.test(s) && compare(s, v) < 0).sort((a, b) => compare(b, a));
-        check(previous, `No previous stable npm version for ${name}@${v}`);
+        const previous = await preceding(name, v, read, true);
         const reason = `${name}@${v} has no GitHub release (404); trying previous stable ${previous}`;
         try {
             return { ...await release(name, previous, read), fallback: reason };
@@ -125,8 +130,8 @@ async function release(name, selector, read) {
         sha1: `sha1-${Buffer.from(pkg.dist.shasum, 'hex').toString('base64')}`, record };
 }
 
-export async function acquire(read = fetchJson) {
-    const entries = await Promise.all(names.map(n => release(n, 'latest', read)));
+export async function acquire(read = fetchJson, selectors = {}) {
+    const entries = await Promise.all(names.map(n => release(n, selectors[n] || 'latest', read)));
     const latest = Object.fromEntries(entries.map(e => [e.name, e.version]));
     const common = entries.find(e => e.name === NODE).record.dependencies?.[COMMON];
     version(common);
@@ -159,15 +164,28 @@ export async function overlap(repo, files, read = fetchJson) {
     return null;
 }
 
-export async function plan(documents, baseSha, repo, read = fetchJson, checkPRs = true) {
+export async function plan(documents, baseSha, repo, read = fetchJson, checkPRs = true, audit) {
     const result = { schema: 1, baseSha, repository: repo, status: 'blocked', reason: '', files: [], updates: [], evidence: {} };
     try {
         repository(repo);
         result.inventory = discover(documents);
         result.evidence = await acquire(read);
-        const { files, updates } = project(documents, result.evidence.latest, result.evidence.releases);
+        let proposal = project(documents, result.evidence.latest, result.evidence.releases);
+        if (proposal.files.length && audit && audit(documents, proposal)) {
+            const rejected = result.evidence.latest;
+            const selectors = { ...rejected };
+            for (const name of new Set(proposal.updates.map(u => u.name))) {
+                selectors[name] = await preceding(name, rejected[name], read);
+            }
+            result.evidence = await acquire(read, selectors);
+            result.evidence.auditFallbackFrom = rejected;
+            proposal = project(documents, result.evidence.latest, result.evidence.releases);
+            check(!proposal.files.length || !audit(documents, proposal), 'Previous stable candidate also regresses the production audit');
+        }
+        const { files, updates } = proposal;
         Object.assign(result, { files, updates });
-        if (!files.length) return { ...result, status: 'skip', reason: 'Direct locked dependencies are up to date' };
+        if (!files.length) return { ...result, status: 'skip', reason: result.evidence.auditFallbackFrom
+            ? 'Previous stable candidate is already installed; no safe update to publish' : 'Direct locked dependencies are up to date' };
         const pr = checkPRs && await overlap(repo, files, read);
         return pr ? { ...result, status: 'skip', reason: `Open PR #${pr} overlaps`, overlappingPR: pr }
             : { ...result, status: 'update', reason: 'Verified stable identity release available' };

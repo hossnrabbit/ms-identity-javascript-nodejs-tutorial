@@ -13,12 +13,7 @@ export class InteractionRequiredError extends InteractionRequiredAuthError {
     requestOptions: LoginOptions;
 
     constructor(errorCode: string, errorMessage?: string, subError?: string, originalRequest?: TokenRequestOptions) {
-        super(errorCode, "");
-        if (errorMessage) {
-            this.errorMessage = errorMessage;
-            this.message = `${errorCode}: ${errorMessage}`;
-        }
-        this.subError = subError || "";
+        super(errorCode, errorMessage, subError);
         this.name = "InteractionRequiredError";
         this.requestOptions = {
             scopes: originalRequest?.scopes || [],

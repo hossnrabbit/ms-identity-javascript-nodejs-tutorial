@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { basename, dirname, relative, resolve, sep } from 'node:path';
 import { check } from './policy.mjs';
 import { plan } from './evidence.mjs';
+import { regresses } from './audit-selection.mjs';
 import { apply, snapshot, validate } from './worktree.mjs';
 
 try {
@@ -19,14 +20,14 @@ try {
     const base = snapshot();
     const repo = process.env.GITHUB_REPOSITORY;
     if (command === 'plan') {
-        const result = await plan(base.documents, base.baseSha, repo);
+        const result = await plan(base.documents, base.baseSha, repo, undefined, true, regresses);
         writeFileSync(file, JSON.stringify(result, null, 2) + '\n');
         console.log(`${result.status}: ${result.reason}`);
     } else {
         const candidate = JSON.parse(readFileSync(file, 'utf8'));
         check(candidate.repository === repo && candidate.status === 'update', 'Plan repository/status mismatch');
         if (command === 'apply') apply(base, candidate, file);
-        else validate(base, candidate, await plan(base.documents, base.baseSha, repo, undefined, false), file);
+        else validate(base, candidate, await plan(base.documents, base.baseSha, repo, undefined, false, regresses), file);
         console.log(`${command}: verified ${candidate.files.length} paths against ${base.baseSha}`);
     }
 } catch (error) {
