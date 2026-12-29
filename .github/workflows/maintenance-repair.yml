@@ -31,14 +31,18 @@ jobs:
         with:
           name: ${{ inputs.previous }}
           path: ${{ runner.temp }}/previous
+      - name: Reproduce the proposed update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ inputs.previous }}
+        run: |
+          args=("$RUNNER_TEMP/candidate/plan.json")
+          if [[ -n "$PREVIOUS" ]]; then args+=("$RUNNER_TEMP/previous/agent-edits.json"); fi
+          node scripts/maintenance/cli.mjs apply "${args[@]}"
       - env:
           MAINTENANCE_AUDIT_BASE: ${{ runner.temp }}/audit-base
           MAINTENANCE_DIAGNOSIS: 'true'
         run: |
-          bash scripts/maintenance/apply-patch.sh "$RUNNER_TEMP/candidate/candidate.patch"
-          if test -f "$RUNNER_TEMP/previous/agent-edits.json"; then
-            node scripts/maintenance/agent-edits.mjs "$RUNNER_TEMP/previous/agent-edits.json"
-          fi
           git worktree add --detach "$MAINTENANCE_AUDIT_BASE" "$GITHUB_SHA"
           node scripts/maintenance/diagnose.mjs "$RUNNER_TEMP/evidence"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02

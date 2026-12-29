@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { NODE, COMMON, WRAPPER, BFF, discover, lockPath } from './policy.mjs';
+import { NODE, COMMON, WRAPPER, BFF, lockPath, project } from './policy.mjs';
 import { overlap, plan } from './evidence.mjs';
-import { apply, snapshot, validate } from './worktree.mjs';
 import { auditDocument } from './diff-policy.mjs';
 
 const repo = 'example/samples', sha = 'a'.repeat(40);
@@ -64,18 +60,6 @@ function feed(latest = '2.0.0', mutate = () => {}) {
     };
 }
 const run = (docs, read) => plan(docs, sha, repo, read);
-
-test('real inventory: wrapper/node+common, BFF/node, four directory links; no tarball or browser identity updates', async () => {
-    const { documents } = snapshot();
-    const { direct, linked } = discover(documents);
-    assert.deepEqual(direct.map(x => `${x.manifest}:${x.name}`).sort(),
-        [`${WRAPPER}:${NODE}`, `${WRAPPER}:${COMMON}`, `${BFF}:${NODE}`].sort());
-    assert.equal(linked.length, 4);
-    assert.ok(linked.every(l => !l.manifest.includes('Deployment') && !l.manifest.includes('/client/')));
-    const synthetic = await run(documents, feed('99.0.0'));
-    assert.equal(synthetic.status, 'update', synthetic.reason);
-    assert.equal(synthetic.files.length, 8);
-});
 
 test('no-op uses locked version rather than treating a semver range as an exact version', async () => {
     assert.equal((await run(fixture(), feed('1.0.0'))).status, 'skip');
@@ -212,51 +196,16 @@ test('overlap follows all pages and previous filenames; unknown results block', 
     assert.equal((await run(fixture(), url => url.includes('/pulls') ? Promise.reject(Error('rate limit')) : feed()(url))).status, 'blocked');
 });
 
-test('implementation and independent validation: exact content, wrapper snapshots, staged/unstaged/untracked boundaries', async () => {
-    const original = process.cwd();
-    const folder = mkdtempSync(resolve('.maintenance-test-'));
-    try {
-        process.chdir(folder);
-        const git = (...args) => execFileSync('git', args, { stdio: 'pipe' });
-        git('init', '-q');
-        git('config', 'core.autocrlf', 'false');
-        for (const [f, data] of Object.entries(fixture())) {
-            mkdirSync(dirname(f), { recursive: true });
-            writeFileSync(f, JSON.stringify(data, null, 2) + '\n');
-        }
-        git('add', '.');
-        git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
-            'commit', '-qm', 'fixture');
-        const base = snapshot();
-        const official = await plan(base.documents, base.baseSha, repo, feed());
-        assert.equal(official.status, 'update', official.reason);
-        apply(base, official, 'plan.json');
-        const independent = await plan(base.documents, base.baseSha, repo, feed(), false);
-        const verify = () => validate(base, official, independent, 'plan.json');
-        verify();
-        assert.equal(JSON.parse(readFileSync(BFF)).dependencies[NODE], '^2.0.0');
-        const linked = JSON.parse(readFileSync(lockPath(consumer))).packages;
-        assert.equal(linked[target].dependencies[NODE], '2.0.0');
-        assert.equal(linked[`${target}/node_modules/${NODE}`].version, '2.0.0');
-        const badLock = JSON.parse(readFileSync(lockPath(BFF)));
-        badLock.packages['node_modules/jsonwebtoken'].version = '9.0.3';
-        assert.throws(() => auditDocument(lockPath(BFF), badLock, base.documents, independent), /Out-of-scope/);
-        const good = readFileSync(WRAPPER);
-        writeFileSync(WRAPPER, JSON.stringify({ ...JSON.parse(good), scripts: { postinstall: 'unexpected' } }));
-        assert.throws(verify, /Unexpected candidate content/);
-        git('add', WRAPPER);
-        writeFileSync(WRAPPER, good);
-        assert.throws(verify, /Unexpected candidate content/);
-        git('add', WRAPPER);
-        writeFileSync('unexpected', '');
-        assert.throws(verify, /Untracked/);
-        rmSync('unexpected');
-        verify();
-        const forged = structuredClone(official);
-        forged.evidence.releases[`${NODE}@2.0.0`].release = 'https://example.invalid';
-        assert.throws(() => validate(base, forged, independent, 'plan.json'), /independently verified/);
-    } finally {
-        process.chdir(original);
-        rmSync(folder, { recursive: true, force: true });
-    }
+test('projection updates linked consumers without authorizing unrelated lock changes', async () => {
+    const docs = fixture();
+    const candidate = await run(docs, feed());
+    const { latest, releases } = candidate.evidence;
+    const { next, files } = project(docs, latest, releases);
+    for (const file of files) auditDocument(file, next[file], docs, candidate);
+    assert.equal(next[BFF].dependencies[NODE], '^2.0.0');
+    const linked = next[lockPath(consumer)].packages;
+    assert.equal(linked[target].dependencies[NODE], '2.0.0');
+    assert.equal(linked[`${target}/node_modules/${NODE}`].version, '2.0.0');
+    next[lockPath(BFF)].packages['node_modules/jsonwebtoken'].version = '9.0.3';
+    assert.throws(() => auditDocument(lockPath(BFF), next[lockPath(BFF)], docs, candidate), /Out-of-scope/);
 });

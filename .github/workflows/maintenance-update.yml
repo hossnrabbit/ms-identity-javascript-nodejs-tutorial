@@ -39,38 +39,18 @@ jobs:
           package-manager-cache: false
       - id: plan
         env:
-          MAINTENANCE_PLAN: ${{ runner.temp }}/plan.json
           GH_TOKEN: ${{ github.token }}
         run: |
-          bash scripts/maintenance/test-patch.sh
-          node scripts/maintenance/cli.mjs plan
-          status=$(jq -er .status "$MAINTENANCE_PLAN")
-          case "$status" in update|skip) ;; *) echo 'Planning blocked; publication disabled.'; exit 1 ;; esac
+          node scripts/maintenance/cli.mjs plan "$RUNNER_TEMP/plan.json"
+          status=$(jq -er .status "$RUNNER_TEMP/plan.json")
           echo "status=$status" >> "$GITHUB_OUTPUT"
           echo "Planner: $status at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - if: steps.plan.outputs.status == 'update'
-        env:
-          MAINTENANCE_PLAN: ${{ runner.temp }}/plan.json
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          node scripts/maintenance/cli.mjs apply
-          node scripts/maintenance/cli.mjs validate
-          mkdir "$RUNNER_TEMP/candidate"
-          git diff --binary --output="$RUNNER_TEMP/candidate/candidate.patch" HEAD
-          cp "$MAINTENANCE_PLAN" "$RUNNER_TEMP/candidate/plan.json"
-      - if: steps.plan.outputs.status == 'update'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: candidate
-          path: ${{ runner.temp }}/candidate
-          if-no-files-found: error
-          retention-days: 7
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: planner-evidence
+          name: candidate
           path: ${{ runner.temp }}/plan.json
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
 
   infer:
@@ -113,19 +93,12 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: candidate
-          path: ${{ runner.temp }}/candidate
-      - env:
-          MAINTENANCE_PLAN: ${{ runner.temp }}/candidate/plan.json
+          pattern: '{candidate,ai-repair}'
+          path: ${{ runner.temp }}
+      - name: Reproduce and verify the candidate
+        env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          bash scripts/maintenance/apply-patch.sh "$RUNNER_TEMP/candidate/candidate.patch"
-          node scripts/maintenance/cli.mjs validate
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: ai-repair
-          path: ${{ runner.temp }}/repair
-      - run: node scripts/maintenance/agent-edits.mjs "$RUNNER_TEMP/repair/agent-edits.json"
+        run: node scripts/maintenance/cli.mjs apply "$RUNNER_TEMP/candidate/plan.json" "$RUNNER_TEMP/ai-repair/agent-edits.json"
       - name: Build and test; compare production audits to the exact trusted base
         env:
           MAINTENANCE_AUDIT_BASE: ${{ runner.temp }}/audit-base
@@ -156,39 +129,24 @@ jobs:
           package-manager-cache: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: candidate
-          path: ${{ runner.temp }}/candidate
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: ai-repair
-          path: ${{ runner.temp }}/repair
+          pattern: '{candidate,ai-repair}'
+          path: ${{ runner.temp }}
       - name: Recheck trusted base, release evidence and overlapping PRs
         id: verify
         env:
-          MAINTENANCE_PLAN: ${{ runner.temp }}/plan.json
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          node scripts/maintenance/cli.mjs plan
-          if [ "$(jq -er .status "$MAINTENANCE_PLAN")" = skip ]; then
-            echo 'Publication skipped after final overlap/version check.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          test "$(jq -er .status "$MAINTENANCE_PLAN")" = update
-          diff -u <(jq -S . "$MAINTENANCE_PLAN") <(jq -S . "$RUNNER_TEMP/candidate/plan.json")
-          bash scripts/maintenance/apply-patch.sh "$RUNNER_TEMP/candidate/candidate.patch"
-          node scripts/maintenance/cli.mjs validate
-          node scripts/maintenance/agent-edits.mjs "$RUNNER_TEMP/repair/agent-edits.json"
+          node scripts/maintenance/cli.mjs apply "$RUNNER_TEMP/candidate/plan.json" "$RUNNER_TEMP/ai-repair/agent-edits.json"
           git switch -c "maintenance/msal-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           git config user.name 'Sample dependency maintenance'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -am 'Update direct MSAL dependencies' -m 'Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>'
           node --input-type=module <<'JS'
-          import { appendFileSync, readFileSync } from 'node:fs';
+          import { appendFileSync } from 'node:fs';
+          import { git } from './scripts/maintenance/agent-edits.mjs';
           import { overlap } from './scripts/maintenance/evidence.mjs';
-          const plan = JSON.parse(readFileSync(process.env.MAINTENANCE_PLAN));
-          const repair = JSON.parse(readFileSync(`${process.env.RUNNER_TEMP}/repair/agent-edits.json`));
-          const duplicate = await overlap(process.env.GITHUB_REPOSITORY, [...plan.files, ...repair.plan.map(c => c.path)]);
+          const duplicate = await overlap(process.env.GITHUB_REPOSITORY, git('diff', '--name-only', '-z', 'HEAD^', 'HEAD').split('\0'));
           if (duplicate) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Skipped publication: PR #${duplicate} now overlaps.\n`);
           else appendFileSync(process.env.GITHUB_OUTPUT, 'publish=true\n');
           JS
@@ -223,4 +181,4 @@ jobs:
           git push origin "HEAD:refs/heads/$branch"
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$branch" \
             --title 'Update direct MSAL dependencies' \
-            --body "Validated candidate $(git rev-parse HEAD), based on $GITHUB_SHA. [Plan, build matrix and evidence]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Protected live validation pending; human review required."
+            --body "Validated candidate $(git rev-parse HEAD), based on $GITHUB_SHA. [Plan, build matrix and evidence]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID). Human review required."

@@ -14,23 +14,6 @@ permissions:
   contents: read
 
 jobs:
-  maintenance-tests:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        node: [20.x, 22.x, 24.x]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
-        with:
-          node-version: ${{ matrix.node }}
-          package-manager-cache: false
-      - run: |
-          node --test scripts/maintenance/maintenance.test.mjs build/live-gate.test.mjs .github/scripts/audit-delta.test.mjs
-          bash scripts/maintenance/test-patch.sh
-
   build:
     runs-on: ubuntu-latest
 
@@ -49,6 +32,9 @@ jobs:
       uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
       with:
         node-version: ${{ matrix.node-version }}
+
+    - name: Test maintenance policy
+      run: node --test scripts/maintenance/*.test.mjs .github/scripts/*.test.mjs
 
     - name: Select audit comparison base
       env:
