@@ -42,7 +42,9 @@ for (const [scenario, cwd, kind] of projects) {
 
     console.log(`::group::${scenario}`);
     try {
-        npm('install', ['ci']);
+        // The linked wrapper's prepare script builds it during every install. Diagnose
+        // source errors at the explicit build step, not as five failed npm installs.
+        npm('install', process.env.MAINTENANCE_DIAGNOSIS ? ['ci', '--ignore-scripts'] : ['ci']);
         report.stage = 'audit';
         if (process.env.MAINTENANCE_AUDIT_BASE) {
             report.auditDelta = compareAudits(audit(resolve(process.env.MAINTENANCE_AUDIT_BASE, cwd)), audit(cwd));
