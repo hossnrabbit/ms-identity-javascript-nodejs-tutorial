@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
-import { git, projectEdits, sources } from './agent-edits.mjs';
+import { git, plannedPaths, projectEdits, sources } from './agent-edits.mjs';
 import { check } from './policy.mjs';
 
 // Both sessions see only a curated public context; neither has shell, write, network tools or publisher credentials.
@@ -24,9 +24,9 @@ for (const path of git('ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n'
         put(path, git('show', `HEAD:${path}`));
 }
 put('upgrade.json', JSON.stringify(candidate.updates));
-copyFileSync(join(evidenceDir, 'diagnostics.json'), join(context, 'diagnostics.json'));
-copyFileSync(join(evidenceDir, 'sdk-types.txt'), join(context, 'sdk-types.txt'));
-copyFileSync(join(evidenceDir, 'sdk-runtime.txt'), join(context, 'sdk-runtime.txt'));
+for (const file of ['diagnostics.json', 'sdk-types.txt', 'sdk-runtime.txt']) {
+    copyFileSync(join(evidenceDir, file), join(context, file));
+}
 const diagnostics = JSON.parse(readFileSync(join(context, 'diagnostics.json'), 'utf8'));
 if (previousFile && existsSync(previousFile)) {
     const previous = JSON.parse(readFileSync(previousFile, 'utf8'));
@@ -47,7 +47,8 @@ function agent(role, task, validate) {
         { cwd: context, encoding: 'utf8', timeout: 7 * 60_000, maxBuffer: 512 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
         check(!run.error && run.status === 0, `Copilot ${role} failed (${run.error?.code || run.status}); check CLI access and billing`);
         try {
-            const answer = JSON.parse(run.stdout.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+            // Silent CLI output can still include progress text or Markdown around the JSON object.
+            const answer = JSON.parse(run.stdout.slice(run.stdout.indexOf('{'), run.stdout.lastIndexOf('}') + 1));
             validate(answer);
             return answer;
         } catch (err) {
@@ -57,10 +58,8 @@ function agent(role, task, validate) {
     }
 }
 const plan = agent('planner', 'Identify which production files actually require changes and why. Use the failed compiler/test evidence and SDK contracts, not hypothetical cleanups. Return {"changes":[{"path":"exact repository path","reason":"diagnosis and intended behavior"}]}; an empty list is appropriate only when no changes are needed.', answer => {
-    check(Array.isArray(answer.changes) && answer.changes.length <= 10 &&
-        answer.changes.every(c => Object.hasOwn(source, c.path) && typeof c.reason === 'string' && c.reason.trim() && c.reason.length <= 2000) &&
-        new Set(answer.changes.map(c => c.path)).size === answer.changes.length &&
-        (!diagnostics.failures.length || answer.changes.length), 'Plan must cover failures with valid production paths');
+    const paths = plannedPaths(answer.changes, source);
+    check(!diagnostics.failures.length || paths.size, 'Plan must cover failures with valid production paths');
 }).changes;
 put('agent-plan.json', JSON.stringify(plan, null, 2));
 const { edits } = agent('implementer', 'Read agent-plan.json, inspect the planned files, and implement the plan. Return {"edits":[{"path":"planned path","before":"unique exact substring including original whitespace","after":"replacement"}]}. Use minimal nonoverlapping spans. Implement every planned file; do not add unrelated changes. If the plan is empty return an empty edits array.', answer =>

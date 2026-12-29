@@ -41,7 +41,7 @@ We recommend following the chapters in successive order. However, the code sampl
 
 ## Prerequisites
 
-- [Node.js](https://nodejs.org/en/download/) (20 or later; the BFF client requires 20.19+ on Node 20 or 22.12+ on later releases)
+- [Node.js](https://nodejs.org/en/download/) (>= v16.x)
 - [Express.js](https://expressjs.com/) (>= v4.x)
 - [Visual Studio Code](https://code.visualstudio.com/download)
 - [VS Code Azure Tools Extension](https://marketplace.visualstudio.com/items?itemName=ms-vscode.vscode-node-azure-pack)
@@ -123,7 +123,7 @@ To provide a recommendation, visit the following [User Voice page](https://feedb
 
 ## Contributing
 
-Maintainers: see the [MSAL dependency maintenance guide](./docs/maintenance-harness.md) for sample CI coverage, protected lab prerequisites and the weekly updater.
+Maintainers: see the [MSAL dependency maintenance guide](./scripts/maintenance/README.md) for the weekly updater and its validation checks.
 
 This project welcomes contributions and suggestions.  Most contributions require you to agree to a
 Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us

@@ -1,4 +1,15 @@
+import { spawnSync } from 'node:child_process';
+
 const levels = ['info', 'low', 'moderate', 'high', 'critical'];
+
+export function audit(cwd) {
+    const args = ['audit', '--omit=dev', '--package-lock-only', '--ignore-scripts', '--audit-level=info', '--json'];
+    const win = process.platform === 'win32';
+    const run = spawnSync(win ? 'cmd.exe' : 'npm', win ? ['/d', '/c', 'npm.cmd', ...args] : args,
+        { cwd, encoding: 'utf8', timeout: 90000, maxBuffer: 8 * 1024 * 1024 });
+    if (run.error) throw run.error;
+    return run;
+}
 
 function requireEvidence(ok) {
     if (!ok) throw new Error('invalid npm audit evidence');
