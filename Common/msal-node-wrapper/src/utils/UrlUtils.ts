@@ -3,8 +3,18 @@
  * Licensed under the MIT License.
  */
 
-import { IUri, UrlString } from "@azure/msal-common";
 import { Request } from "express";
+
+const URL_REGEX = /^(([^:/?#]+):)?(\/\/([^/?#]*))?([^?#]*)(\?([^#]*))?(#(.*))?/;
+
+const parseUrl = (url: string): { Protocol?: string; HostNameAndPort?: string; PathSegments: string[] } => {
+    const match = url.match(URL_REGEX);
+    return {
+        Protocol: match?.[1],
+        HostNameAndPort: match?.[4],
+        PathSegments: (match?.[5] || "").split("/").filter((segment) => !!segment),
+    };
+};
 
 export class UrlUtils {
     /**
@@ -15,7 +25,7 @@ export class UrlUtils {
      * @returns {string}
      */
     static ensureAbsoluteUrl = (url: string, protocol: string, host: string): string => {
-        const urlComponents: IUri = new UrlString(url).getUrlComponents();
+        const urlComponents = parseUrl(url);
 
         if (!urlComponents.Protocol) {
             if (!urlComponents.HostNameAndPort && !url.startsWith("www")) {
@@ -60,7 +70,7 @@ export class UrlUtils {
      * @returns {string}
      */
     static getPathFromUrl = (url: string): string => {
-        const urlComponents: IUri = new UrlString(url).getUrlComponents();
+        const urlComponents = parseUrl(url);
         return `/${urlComponents.PathSegments.join("/")}`;
     };
 
