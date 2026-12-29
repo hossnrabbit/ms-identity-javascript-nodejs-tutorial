@@ -47,7 +47,8 @@ function agent(role, task, validate) {
         { cwd: context, encoding: 'utf8', timeout: 7 * 60_000, maxBuffer: 512 * 1024, stdio: ['ignore', 'pipe', 'inherit'] });
         check(!run.error && run.status === 0, `Copilot ${role} failed (${run.error?.code || run.status}); check CLI access and billing`);
         try {
-            const answer = JSON.parse(run.stdout.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, ''));
+            // Silent CLI output can still include progress text or Markdown around the JSON object.
+            const answer = JSON.parse(run.stdout.slice(run.stdout.indexOf('{'), run.stdout.lastIndexOf('}') + 1));
             validate(answer);
             return answer;
         } catch (err) {
