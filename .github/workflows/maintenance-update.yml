@@ -21,6 +21,10 @@ concurrency:
 
 jobs:
   candidate:
+    permissions:
+      contents: read
+      pull-requests: read
+      copilot-requests: write
     if: >-
       github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event.repository.default_branch == 'main') &&
       (((github.event_name == 'schedule' || inputs.mode == 'upstream') && github.repository == 'Azure-Samples/ms-identity-javascript-nodejs-tutorial' && github.repository_id == '310706878') ||
@@ -39,9 +43,10 @@ jobs:
           package-manager-cache: false
       - id: plan
         env:
-          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PUBLIC_SAMPLE: ${{ github.event.repository.private == false }}
         run: |
-          node scripts/maintenance/cli.mjs plan "$RUNNER_TEMP/plan.json"
+          node scripts/maintenance/run-agents.mjs plan "$RUNNER_TEMP/plan.json"
           status=$(jq -er .status "$RUNNER_TEMP/plan.json")
           echo "status=$status" >> "$GITHUB_OUTPUT"
           echo "Planner: $status at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
@@ -98,7 +103,7 @@ jobs:
       - name: Reproduce and verify the candidate
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/maintenance/cli.mjs apply "$RUNNER_TEMP/candidate/plan.json" "$RUNNER_TEMP/ai-repair/agent-edits.json"
+        run: node scripts/maintenance/diff-policy.mjs "$RUNNER_TEMP/candidate/plan.json" "$RUNNER_TEMP/ai-repair/agent-edits.json"
       - name: Build and test; compare production audits to the exact trusted base
         env:
           MAINTENANCE_AUDIT_BASE: ${{ runner.temp }}/audit-base
@@ -137,7 +142,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
-          node scripts/maintenance/cli.mjs apply "$RUNNER_TEMP/candidate/plan.json" "$RUNNER_TEMP/ai-repair/agent-edits.json"
+          node scripts/maintenance/diff-policy.mjs "$RUNNER_TEMP/candidate/plan.json" "$RUNNER_TEMP/ai-repair/agent-edits.json"
           git switch -c "maintenance/msal-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           git config user.name 'Sample dependency maintenance'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
