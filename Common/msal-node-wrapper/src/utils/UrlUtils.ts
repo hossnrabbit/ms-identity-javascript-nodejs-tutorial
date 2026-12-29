@@ -3,8 +3,9 @@
  * Licensed under the MIT License.
  */
 
-import { IUri, UrlString } from "@azure/msal-common";
 import { Request } from "express";
+
+const URL_REGEX = RegExp("^(([^:/?#]+):)?(//([^/?#]*))?([^?#]*)(\\?([^#]*))?(#(.*))?");
 
 export class UrlUtils {
     /**
@@ -15,10 +16,12 @@ export class UrlUtils {
      * @returns {string}
      */
     static ensureAbsoluteUrl = (url: string, protocol: string, host: string): string => {
-        const urlComponents: IUri = new UrlString(url).getUrlComponents();
+        const match = url.match(URL_REGEX);
+        const protocolComponent = match ? match[2] : undefined;
+        const hostComponent = match ? match[4] : undefined;
 
-        if (!urlComponents.Protocol) {
-            if (!urlComponents.HostNameAndPort && !url.startsWith("www")) {
+        if (!protocolComponent) {
+            if (!hostComponent && !url.startsWith("www")) {
                 if (!url.startsWith("/")) {
                     return protocol + "://" + host + "/" + url;
                 }
@@ -60,8 +63,10 @@ export class UrlUtils {
      * @returns {string}
      */
     static getPathFromUrl = (url: string): string => {
-        const urlComponents: IUri = new UrlString(url).getUrlComponents();
-        return `/${urlComponents.PathSegments.join("/")}`;
+        const match = url.match(URL_REGEX);
+        const absolutePath = match && match[5] ? match[5] : "";
+        const pathSegments = absolutePath.split("/").filter(segment => !!segment);
+        return `/${pathSegments.join("/")}`;
     };
 
     /**

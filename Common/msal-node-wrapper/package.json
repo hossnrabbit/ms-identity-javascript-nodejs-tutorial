@@ -56,8 +56,8 @@
     "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@azure/msal-common": "16.5.2",
-    "@azure/msal-node": "5.1.5",
+    "@azure/msal-common": "16.18.0",
+    "@azure/msal-node": "7.2.4",
     "axios": "1.20.0",
     "express": "5.2.1",
     "express-session": "1.19.0"
