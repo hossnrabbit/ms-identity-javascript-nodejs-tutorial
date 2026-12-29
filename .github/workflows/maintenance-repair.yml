@@ -38,7 +38,7 @@ jobs:
         run: |
           args=("$RUNNER_TEMP/candidate/plan.json")
           if [[ -n "$PREVIOUS" ]]; then args+=("$RUNNER_TEMP/previous/agent-edits.json"); fi
-          node scripts/maintenance/cli.mjs apply "${args[@]}"
+          node scripts/maintenance/diff-policy.mjs "${args[@]}"
       - env:
           MAINTENANCE_AUDIT_BASE: ${{ runner.temp }}/audit-base
           MAINTENANCE_DIAGNOSIS: 'true'
@@ -75,15 +75,6 @@ jobs:
         with:
           name: ${{ inputs.previous }}
           path: ${{ runner.temp }}/previous
-      - name: Install verified Copilot CLI
-        run: |
-          cd "$RUNNER_TEMP"
-          curl --fail --location --silent --show-error -o copilot.tgz https://github.com/github/copilot-cli/releases/download/v1.0.129/copilot-linux-x64.tar.gz
-          echo 'b505a3226876543e5f24a20fe00916b80ece8d349a78e7ab6d37dcb368bddf87  copilot.tgz' | sha256sum -c -
-          mkdir copilot-bin
-          tar -xzf copilot.tgz -C copilot-bin
-          test -x copilot-bin/copilot
-          echo "$RUNNER_TEMP/copilot-bin" >> "$GITHUB_PATH"
       - name: AI planner and implementer
         env:
           GITHUB_TOKEN: ${{ github.token }}

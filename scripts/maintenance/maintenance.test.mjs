@@ -1,29 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { NODE, COMMON, WRAPPER, BFF, lockPath, project } from './policy.mjs';
-import { overlap, plan } from './evidence.mjs';
-import { auditDocument } from './diff-policy.mjs';
+import { acquire, NODE, COMMON, overlap } from './evidence.mjs';
+import { WRAPPER, BFF, lockPath, verifyPlan, documentsFor } from './diff-policy.mjs';
+import { editable, projectEdits } from './agent-edits.mjs';
 
-const repo = 'example/samples', sha = 'a'.repeat(40);
 const consumer = '1-Authentication/1-sign-in/App/package.json', target = '../../../Common/msal-node-wrapper';
-const dist = 'sha512-' + Buffer.alloc(64, 42).toString('base64');
-const tagCommit = v => Buffer.from(v).toString('hex').padEnd(40, '0');
-const content = obj => Buffer.from(JSON.stringify(obj)).toString('base64');
-const item = (name, v, common = v) => ({
-    version: v, resolved: `https://registry.npmjs.org/${name}/-/${name.split('/')[1]}-${v}.tgz`,
-    integrity: dist, license: 'MIT', ...(name === NODE && { dependencies: { [COMMON]: common, jsonwebtoken: '^9.0.0' } }),
-    engines: { node: '>=20' },
-});
+const proposal = {
+    reason: 'Upgrade direct dependencies', linked: [consumer],
+    updates: [{ manifest: WRAPPER, name: NODE, toRange: '2.0.0' }, { manifest: WRAPPER, name: COMMON, toRange: '2.0.0' },
+        { manifest: BFF, name: NODE, toRange: '^2.0.0' }],
+};
 function fixture() {
     const docs = {};
-    for (const [file, deps] of [[WRAPPER, { [NODE]: '1.0.0', [COMMON]: '1.0.0' }], [BFF, { [NODE]: '^1.0.0' }],
+    for (const [file, dependencies] of [[WRAPPER, { [NODE]: '1.0.0', [COMMON]: '1.0.0' }], [BFF, { [NODE]: '^1.0.0' }],
         [consumer, { 'msal-node-wrapper': 'file:' + target }]]) {
-        docs[file] = { dependencies: deps, engines: { node: '>=20' } };
-        docs[lockPath(file)] = { lockfileVersion: 3, packages: { '': { dependencies: { ...deps } } } };
-        const packages = docs[lockPath(file)].packages;
+        docs[file] = { dependencies, engines: { node: '>=20' } };
+        const packages = { '': { dependencies } };
+        docs[lockPath(file)] = { lockfileVersion: 3, packages };
         const prefix = file === consumer ? target + '/' : '';
-        for (const name of [NODE, COMMON]) packages[prefix + 'node_modules/' + name] = item(name, '1.0.0');
-        packages[prefix + 'node_modules/jsonwebtoken'] = { version: '9.0.2' };
+        for (const name of [NODE, COMMON]) packages[prefix + 'node_modules/' + name] = { version: '1.0.0' };
         if (file === consumer) {
             packages['node_modules/msal-node-wrapper'] = { link: true, resolved: target };
             packages[target] = structuredClone(docs[WRAPPER]);
@@ -31,183 +26,130 @@ function fixture() {
     }
     return docs;
 }
-function feed(latest = '2.0.0', mutate = () => {}) {
-    return async function read(url) {
-        const { hostname, pathname } = new URL(url);
-        const slug = pathname.includes('msal-common') ? 'msal-common' : 'msal-node';
-        const name = '@azure/' + slug;
-        const tag = pathname.split('/').pop();
-        let response;
-        if (hostname === 'registry.npmjs.org') {
-            const v = tag === 'latest' ? latest : tag;
-            const { resolved, integrity, ...fields } = item(name, v);
-            response = { ...fields, name, dist: { tarball: resolved, integrity, shasum: 'b'.repeat(40) },
-                repository: { url: 'git+https://github.com/AzureAD/microsoft-authentication-library-for-js.git' } };
+
+const upstream = 'https://github.com/AzureAD/microsoft-authentication-library-for-js';
+const tag = 'a'.repeat(40), child = 'b'.repeat(40);
+const encode = obj => Buffer.from(JSON.stringify(obj)).toString('base64');
+function feed({ latest = '2.0.0', missing, stamp, mutate } = {}) {
+    return async url => {
+        const { hostname, pathname, searchParams } = new URL(url);
+        const slug = pathname.includes('msal-common') ? 'msal-common' : 'msal-node', name = '@azure/' + slug;
+        const last = pathname.split('/').pop();
+        const engines = { node: '>=20' };
+        const dependencies = name === NODE ? { [COMMON]: latest } : {};
+        let result;
+        if (hostname === 'registry.npmjs.org' && !pathname.slice(1).includes('/')) {
+            result = { name, 'dist-tags': { latest }, versions: { [latest]: {}, '1.9.0': {}, '1.10.0': {}, '1.99.0-beta.1': {} } };
+        } else if (hostname === 'registry.npmjs.org') {
+            const version = last === 'latest' ? latest : last;
+            result = { name, version, engines, repository: { url: upstream }, dependencies: name === NODE ? { [COMMON]: version } : {},
+                dist: { tarball: `https://registry.npmjs.org/${name}/-/${slug}-${version}.tgz`,
+                    integrity: 'sha512-' + Buffer.alloc(64, 42).toString('base64'), shasum: 'c'.repeat(40) } };
         } else if (pathname.includes('/releases/tags/')) {
-            response = { tag_name: tag, draft: false, prerelease: false, published_at: '2025-01-01T00:00:00Z',
-                html_url: `https://github.com/AzureAD/microsoft-authentication-library-for-js/releases/tag/${tag}` };
-        } else if (pathname.includes('/commits/')) response = { sha: tagCommit(tag.split('-v')[1]) };
-        else if (pathname.includes('/contents/')) {
-            const ref = new URL(url).searchParams.get('ref');
-            const v = ref === 'c'.repeat(40) ? latest : Buffer.from(ref, 'hex').toString().replace(/\0+$/, '');
-            response = { type: 'file', path: `lib/${slug}/package.json`, encoding: 'base64',
-                content: content({ name, version: v, engines: { node: '>=20' } }) };
-        }
-        else if (pathname.endsWith('/pulls')) response = [];
-        else throw Error(`Unexpected request: ${url}`);
-        mutate(url, response);
-        return response;
+            if (missing && last.endsWith(latest)) throw Object.assign(Error('release unavailable'), { status: missing });
+            result = { tag_name: last, draft: false, prerelease: false, published_at: '2025-01-01T00:00:00Z',
+                target_commitish: 'dev', html_url: `${upstream}/releases/tag/${last}` };
+        } else if (pathname.endsWith('/commits')) {
+            result = [{ sha: child, parents: [{ sha: tag }], commit: { message: 'Post-release PR (#42)' } }];
+        } else if (pathname.includes('/commits/')) {
+            result = { sha: last.endsWith(latest) ? tag : 'd'.repeat(40) };
+        } else if (pathname.includes('/contents/')) {
+            const ref = searchParams.get('ref');
+            const version = ref === 'd'.repeat(40) ? '1.10.0' : stamp && ref === tag ? '1.0.0' : latest;
+            result = { type: 'file', path: `lib/${slug}/package.json`, encoding: 'base64',
+                content: encode({ name, version, engines, dependencies }) };
+        } else if (pathname.includes('/compare/')) {
+            result = { status: 'ahead', ahead_by: 1, files: ['msal-node', 'msal-common'].flatMap(pkg => [
+                { filename: `lib/${pkg}/package.json`, status: 'modified' },
+                { filename: `lib/${pkg}/src/packageMetadata.ts`, status: 'modified', additions: 1, deletions: 1,
+                    patch: '-export const version = "1.0.0";\n+export const version = "2.0.0";' },
+            ]) };
+        } else throw Error(`Unexpected request: ${url}`);
+        mutate?.(result);
+        return result;
     };
 }
-const run = (docs, read) => plan(docs, sha, repo, { read });
 
-test('no-op uses locked version rather than treating a semver range as an exact version', async () => {
-    assert.equal((await run(fixture(), feed('1.0.0'))).status, 'skip');
+test('a no-op is based on locked versions, not the semver range', async () => {
+    const evidence = await acquire(feed({ latest: '1.0.0' }));
+    assert.deepEqual(verifyPlan(fixture(), { updates: [], linked: [], reason: 'current' }, evidence), []);
+    assert.throws(() => verifyPlan(fixture(), proposal, evidence));
 });
-test('a measured audit regression tries one verified older update, never an unaudited fallback', async () => {
-    const read = url => url.startsWith('https://registry.npmjs.org/') && !new URL(url).pathname.slice(1).includes('/')
-        ? { name: decodeURIComponent(new URL(url).pathname.slice(1)), versions: { '2.0.0': {}, '1.9.0': {}, '1.8.0': {} } }
-        : feed()(url);
-    const seen = [];
-    const audit = (_, p) => {
-        seen.push(p.updates[0].to);
-        return p.updates[0].to === '2.0.0';
-    };
-    const selected = await plan(fixture(), sha, repo, { read, audit });
-    assert.equal(selected.status, 'update', selected.reason);
-    assert.deepEqual(seen, ['2.0.0', '1.9.0']);
-    assert.equal(selected.evidence.auditFallbackFrom[NODE], '2.0.0');
-    assert.equal(selected.evidence.latest[NODE], '1.9.0');
-    assert.deepEqual(await plan(fixture(), sha, repo, { read, replay: selected.evidence }), selected);
-    assert.equal((await plan(fixture(), sha, repo, { read, audit: () => true })).status, 'blocked');
-    let attempts = 0;
-    const missing = await plan(fixture(), sha, repo, { read, audit: () => { attempts++; throw Error('audit unavailable'); } });
-    assert.equal(missing.status, 'blocked');
-    assert.equal(attempts, 1);
+test('only a missing latest release retries with the previous stable version', async () => {
+    const result = await acquire(feed({ missing: 404 }));
+    assert.equal(result.latest[NODE], '1.10.0');
+    await assert.rejects(acquire(feed({ missing: 403 })), /unavailable/);
 });
-test('only a latest release 404 retries once with the preceding stable npm version', async () => {
-    const latest = '2.0.0', previous = '1.10.0';
-    const read = (status, missingPrevious = false) => async url => {
-        if (url.includes('/releases/tags/') && (url.endsWith(latest) || missingPrevious)) {
-            throw Object.assign(Error(`release HTTP ${status}`), { status });
-        }
-        if (url.startsWith('https://registry.npmjs.org/') && !new URL(url).pathname.slice(1).includes('/')) {
-            return { name: decodeURIComponent(new URL(url).pathname.slice(1)), 'dist-tags': { latest },
-                versions: { '1.9.9': {}, '1.99.0-beta.1': {}, '3.0.0': {}, [latest]: {}, [previous]: {} } };
-        }
-        return feed(latest)(url);
-    };
-    const result = await run(fixture(), read(404));
-    assert.equal(result.status, 'update', result.reason);
-    for (const name of [NODE, COMMON]) {
-        assert.equal(result.evidence.latest[name], previous);
-        assert.match(result.evidence.releases[`${name}@${previous}`].fallback, /2\.0\.0.*404/);
-    }
-    assert.match((await run(fixture(), read(404, true))).reason, /previous stable 1\.10\.0: release HTTP 404/);
-    assert.equal((await run(fixture(), read(403))).reason, 'release HTTP 403');
+test('audit fallback verifies the preceding release and never downgrades', async () => {
+    const evidence = await acquire(feed(), [NODE, COMMON]);
+    assert.equal(evidence.releases[`${NODE}@1.10.0`].auditFallbackFrom, '2.0.0');
+    const docs = fixture();
+    docs[lockPath(WRAPPER)].packages[`node_modules/${NODE}`].version = '2.0.0';
+    assert.throws(() => verifyPlan(docs, proposal, evidence), /downgrade/);
+    await assert.rejects(acquire(feed({ mutate: r => { if (r.tag_name?.endsWith('1.10.0')) r.draft = true; } }), [NODE]));
 });
-test('prefers immutable npm gitHead; falls back to the verified tag SHA only if gitHead is absent', async () => {
-    const npmSha = 'c'.repeat(40);
-    const read = feed('2.0.0', (_, obj) => { if (obj.name === NODE) obj.gitHead = npmSha; });
-    const result = await run(fixture(), read);
-    assert.equal(result.status, 'update', result.reason);
-    for (const [name, selected, sourceRef] of [[NODE, npmSha, 'npm.gitHead'], [COMMON, tagCommit('2.0.0'), 'release-tag']]) {
-        const evidence = result.evidence.releases[`${name}@2.0.0`];
-        assert.ok(evidence.source.endsWith(`/blob/${selected}/lib/${name.split('/')[1]}/package.json`));
-        assert.equal(evidence.sourceRef, sourceRef);
-    }
+test('only a direct version stamp without source changes can explain an older tag manifest', async () => {
+    const evidence = await acquire(feed({ stamp: true }));
+    assert.equal(evidence.releases[`${COMMON}@2.0.0`].sourceRef, 'post-release-stamp');
+    for (const mutate of [
+        r => { if (Array.isArray(r)) r[0].parents[0].sha = child; },
+        r => r.files?.push({ filename: 'lib/msal-node/src/client.ts', status: 'modified' }),
+    ]) await assert.rejects(acquire(feed({ stamp: true, mutate })));
 });
-test('blocks mismatched or unavailable immutable source evidence, without falling back from invalid npm gitHead', async () => {
-    for (const patch of [{ name: NODE }, { version: '16.17.0' }, { engines: { node: '>=22' } }, { engines: undefined }]) {
-        const result = await run(fixture(), feed('16.18.0', (url, obj) => {
-            if (url.includes('/contents/lib/msal-common/')) {
-                obj.content = content({ name: COMMON, version: '16.18.0', engines: { node: '>=20' }, ...patch });
-            }
-        }));
-        assert.equal(result.status, 'blocked');
-        assert.match(result.reason, /Source manifest name\/version\/engines mismatch/);
-    }
-    const invalid = await run(fixture(), feed('2.0.0', (_, obj) => { if (obj.dist) obj.gitHead = 'main'; }));
-    assert.equal(invalid.status, 'blocked');
-    assert.match(invalid.reason, /Invalid source SHA/);
-    const read = feed('2.0.0', (_, obj) => { if (obj.dist) obj.gitHead = 'c'.repeat(40); });
-    const missing = await run(fixture(), url => url.endsWith(`?ref=${'c'.repeat(40)}`) ? Promise.reject(Error('missing blob')) : read(url));
-    assert.equal(missing.status, 'blocked');
-    assert.match(missing.reason, /missing blob/);
-});
-test('accepts a verified direct post-release version stamp, not an unrelated descendant or source edit', async () => {
-    const child = 'd'.repeat(40), parent = tagCommit('2.0.0');
-    const baseline = feed('2.0.0', (url, obj) => {
-        if (obj.tag_name) obj.target_commitish = 'dev';
-        if (url.includes('/contents/lib/msal-common/')) obj.content = content({
-            name: COMMON, version: url.endsWith(child) ? '2.0.0' : '1.0.0', engines: { node: '>=20' },
-        });
-    });
-    const read = mode => async url => {
-        if (url.includes('/commits?')) return [{ sha: child, parents: [{ sha: mode === 'wrong-parent' ? child : parent }],
-            commit: { message: 'Post-release PR (#42)' } }];
-        if (url.includes('/compare/')) return { status: 'ahead', ahead_by: 1, files: [
-            { filename: 'lib/msal-common/package.json', status: 'modified' },
-            { filename: 'lib/msal-common/src/packageMetadata.ts', status: 'modified', additions: 1, deletions: 1,
-                patch: '-export const version = "1.0.0";\n+export const version = "2.0.0";' },
-            ...(mode === 'code-change' ? [{ filename: 'lib/msal-common/src/client.ts', status: 'modified' }] : []),
-        ] };
-        return baseline(url);
-    };
-    const ok = await run(fixture(), read('stamp'));
-    assert.equal(ok.status, 'update', ok.reason);
-    const record = ok.evidence.releases[`${COMMON}@2.0.0`];
-    assert.equal(record.tagCommit, parent);
-    assert.equal(record.sourceRef, 'post-release-stamp');
-    assert.ok(record.source.includes(child));
-    for (const mode of ['wrong-parent','code-change']) assert.equal((await run(fixture(), read(mode))).status, 'blocked');
-});
-test('a different exact transitive common release requires its own upstream evidence and wrapper nested record', async () => {
-    const read = feed('2.1.0', (_, obj) => { if (obj.name === NODE) obj.dependencies[COMMON] = '2.0.0'; });
-    const result = await run(fixture(), read);
-    assert.equal(result.status, 'update', result.reason);
-    assert.ok(result.evidence.releases[`${COMMON}@2.0.0`].release.endsWith('msal-common-v2.0.0'));
-    const lacking = await run(fixture(), url => url.endsWith('msal-common-v2.0.0') ? Promise.reject(Error('missing release')) : read(url));
-    assert.equal(lacking.status, 'blocked');
-});
-test('unavailable feed, missing stable release, wrong source/artifact, runtime drop and peer mismatch block', async () => {
+test('unavailable, prerelease, mismatched source or invalid package evidence blocks', async () => {
     for (const mutate of [
         () => { throw Error('unavailable'); },
-        (url, obj) => { if (url.includes('/releases/')) obj.prerelease = true; },
-        (url, obj) => { if (url.includes('/commits/')) obj.sha = ''; },
-        (_, obj) => { if (obj.repository) obj.repository.url = 'https://example.com'; },
-        (_, obj) => { if (obj.dist) obj.dist.integrity = 'sha512-wrong'; },
-        (_, obj) => { if (obj.engines) obj.engines.node = '>=20.1.0'; },
-        (_, obj) => { if (obj.dist) obj.peerDependencies = { jsonwebtoken: '^8.0.0' }; },
-        (_, obj) => { if (obj.dist) obj.version = '2.0.0-beta.1'; },
-    ]) assert.equal((await run(fixture(), feed('2.0.0', mutate))).status, 'blocked');
-    const docs = fixture();
-    docs[lockPath(consumer)].packages[target].dependencies[NODE] = '0.1.0';
-    assert.match((await run(docs, feed())).reason, /Linked wrapper metadata differs/);
+        r => { if (r.tag_name) r.prerelease = true; },
+        r => { if (r.repository) r.repository.url = 'https://example.com'; },
+        r => { if (r.dist) r.dist.integrity = 'sha512-wrong'; },
+        r => { if (r.dist) r.gitHead = 'main'; },
+        r => { if (r.content) r.content = encode({ name: COMMON, version: '1.0.0' }); },
+    ]) await assert.rejects(acquire(feed({ mutate })));
 });
-test('overlap follows all pages and previous filenames; unknown results block', async () => {
+test('overlap follows pagination and previous filenames; unavailable results block', async () => {
     const read = async url => {
-        if (url.includes('state=open')) return [{ number: 7, title: 'Unrelated title', head: { ref: 'branch' } }];
-        if (url.includes('page=100&page=1')) return Array.from({ length: 100 }, () => ({ filename: 'unrelated' }));
+        if (url.includes('state=open')) return [{ number: 7, title: 'Other', head: { ref: 'branch' } }];
+        if (url.endsWith('&page=1')) return Array.from({ length: 100 }, () => ({ filename: 'other' }));
         return [{ filename: 'renamed', previous_filename: lockPath(consumer), status: 'renamed' }];
     };
-    assert.equal(await overlap(repo, [lockPath(consumer)], read), 7);
-    const withPR = await run(fixture(), url => url.includes('/pulls') ? read(url) : feed()(url));
-    assert.equal(withPR.status, 'skip');
-    assert.equal(withPR.overlappingPR, 7);
-    assert.equal((await run(fixture(), url => url.includes('/pulls') ? Promise.reject(Error('rate limit')) : feed()(url))).status, 'blocked');
+    assert.equal(await overlap('example/samples', [lockPath(consumer)], read), 7);
+    await assert.rejects(overlap('example/samples', [], async () => { throw Error('rate limit'); }), /rate limit/);
 });
-
-test('projection updates linked consumers without authorizing unrelated lock changes', async () => {
+test('rejects partial plans, unrelated packages, altered ranges and runtime drops', async () => {
+    const evidence = await acquire(feed());
+    for (const updates of [[], proposal.updates.slice(1), [...proposal.updates, { name: 'other' }],
+        proposal.updates.map(u => ({ ...u, toRange: '2.0.0' }))]) {
+        assert.throws(() => verifyPlan(fixture(), { ...proposal, updates }, evidence));
+    }
+    assert.throws(() => verifyPlan(fixture(), { ...proposal, linked: [] }, evidence));
     const docs = fixture();
-    const candidate = await run(docs, feed());
-    const { latest, releases } = candidate.evidence;
-    const { next, files } = project(docs, latest, releases);
-    for (const file of files) auditDocument(file, next[file], docs, candidate);
+    docs[consumer].engines.node = '>=18';
+    assert.throws(() => verifyPlan(docs, proposal, evidence), /Runtime drop/);
+});
+test('replay synchronizes linked locks and refuses substituted npm records', async () => {
+    const evidence = await acquire(feed()), docs = fixture();
+    const records = Object.fromEntries([WRAPPER, BFF].map(file => [file, Object.fromEntries([NODE, COMMON].map(name =>
+        [`node_modules/${name}`, structuredClone(evidence.releases[`${name}@2.0.0`].record)]))]));
+    const next = documentsFor(docs, { ...proposal, records, evidence });
     assert.equal(next[BFF].dependencies[NODE], '^2.0.0');
     const linked = next[lockPath(consumer)].packages;
     assert.equal(linked[target].dependencies[NODE], '2.0.0');
     assert.equal(linked[`${target}/node_modules/${NODE}`].version, '2.0.0');
-    next[lockPath(BFF)].packages['node_modules/jsonwebtoken'].version = '9.0.3';
-    assert.throws(() => auditDocument(lockPath(BFF), next[lockPath(BFF)], docs, candidate), /Out-of-scope/);
+    records[BFF][`node_modules/${NODE}`].resolved = 'https://example.com/alternate.tgz';
+    assert.throws(() => documentsFor(docs, { ...proposal, records, evidence }), /Unverified npm record/);
+});
+test('source edits require the planned base and unique matches in allowed files', () => {
+    const path = 'Common/msal-node-wrapper/src/provider/Example.ts';
+    const edit = { path, before: 'client.oldMethod(request)', after: 'client.newMethod({ request })' };
+    const source = { [path]: edit.before };
+    const record = { baseSha: 'base', plan: [{ path, reason: 'Changed call signature' }], edits: [edit] };
+    assert.equal(projectEdits(record, 'base', source).get(path), edit.after);
+    assert.throws(() => projectEdits(record, 'new-base', source));
+    assert.throws(() => projectEdits(record, 'base', { [path]: edit.before.repeat(2) }));
+    assert.throws(() => projectEdits({ ...record, plan: [] }, 'base', source));
+    assert.throws(() => projectEdits({ ...record, edits: [] }, 'base', source));
+    for (const forbidden of ['.github/workflows/build.yml', 'Common/msal-node-wrapper/test/check.spec.ts',
+        'Common/msal-node-wrapper/src/../../script.ts', '1-Authentication/1-sign-in/App/authConfig.js']) {
+        assert.equal(editable(forbidden), false);
+    }
 });

@@ -1,5 +1,16 @@
-import { check, compare, discover, names, NODE, COMMON, project, stable, version } from './policy.mjs';
 import { isDeepStrictEqual } from 'node:util';
+
+export const NODE = '@azure/msal-node', COMMON = '@azure/msal-common';
+export const names = [NODE, COMMON];
+export function check(value, message) {
+    if (!value) throw new Error(message);
+}
+const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+export function version(v) {
+    check(typeof v === 'string' && stable.test(v) && v.length < 32, `Not a stable exact version: ${v}`);
+    return v;
+}
+export const compare = (a, b) => version(a).localeCompare(version(b), 'en', { numeric: true });
 
 const upstream = 'AzureAD/microsoft-authentication-library-for-js';
 const github = 'https://api.github.com';
@@ -130,8 +141,13 @@ async function release(name, selector, read) {
         sha1: `sha1-${Buffer.from(pkg.dist.shasum, 'hex').toString('base64')}`, record };
 }
 
-export async function acquire(read = fetchJson, selectors = {}) {
-    const entries = await Promise.all(names.map(n => release(n, selectors[n] || 'latest', read)));
+export async function acquire(read = fetchJson, fallback = []) {
+    const entries = await Promise.all(names.map(async name => {
+        const current = await release(name, 'latest', read);
+        if (!fallback.includes(name)) return current;
+        const prior = await release(name, await preceding(name, current.version, read), read);
+        return { ...prior, auditFallbackFrom: current.version };
+    }));
     const latest = Object.fromEntries(entries.map(e => [e.name, e.version]));
     const common = entries.find(e => e.name === NODE).record.dependencies?.[COMMON];
     version(common);
@@ -162,35 +178,4 @@ export async function overlap(repo, files, read = fetchJson) {
         }
     }
     return null;
-}
-
-export async function plan(documents, baseSha, repo, { read = fetchJson, audit, replay } = {}) {
-    const result = { schema: 1, baseSha, repository: repo, status: 'blocked', reason: '', files: [], updates: [], evidence: {} };
-    try {
-        repository(repo);
-        result.inventory = discover(documents);
-        result.evidence = await acquire(read);
-        let proposal = project(documents, result.evidence.latest, result.evidence.releases);
-        // Choose once. Each matrix job audits the exact replayed candidate, not a newly selected version.
-        if (proposal.files.length && (replay?.auditFallbackFrom || audit?.(documents, proposal))) {
-            const rejected = result.evidence.latest;
-            const selectors = { ...rejected };
-            for (const name of new Set(proposal.updates.map(u => u.name))) {
-                selectors[name] = await preceding(name, rejected[name], read);
-            }
-            result.evidence = await acquire(read, selectors);
-            result.evidence.auditFallbackFrom = rejected;
-            proposal = project(documents, result.evidence.latest, result.evidence.releases);
-            check(!proposal.files.length || !audit?.(documents, proposal), 'Previous stable candidate also regresses the production audit');
-        }
-        const { files, updates } = proposal;
-        Object.assign(result, { files, updates });
-        if (!files.length) return { ...result, status: 'skip', reason: result.evidence.auditFallbackFrom
-            ? 'Previous stable candidate is already installed; no safe update to publish' : 'Direct locked dependencies are up to date' };
-        const pr = !replay && await overlap(repo, files, read);
-        return pr ? { ...result, status: 'skip', reason: `Open PR #${pr} overlaps`, overlappingPR: pr }
-            : { ...result, status: 'update', reason: 'Verified stable identity release available' };
-    } catch (error) {
-        return { ...result, reason: error.message };
-    }
 }

@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { check } from './policy.mjs';
+import { check } from './evidence.mjs';
 
 // This job runs without AI or publisher credentials. Never relay npm output, env or raw test stacks.
 const dest = process.argv[2];
