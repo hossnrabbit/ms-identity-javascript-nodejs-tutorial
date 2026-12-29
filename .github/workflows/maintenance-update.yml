@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
-          node-version: 22.x
+          node-version: 24.x
           package-manager-cache: false
       - id: plan
         env:
@@ -50,8 +50,7 @@ jobs:
           status=$(jq -er .status "$RUNNER_TEMP/plan.json")
           echo "status=$status" >> "$GITHUB_OUTPUT"
           echo "Planner: $status at $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
-      - if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: candidate
           path: ${{ runner.temp }}/plan.json

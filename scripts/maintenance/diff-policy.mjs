@@ -119,7 +119,12 @@ export function resolveAndAudit(docs, plan) {
         }
 
         const next = documentsFor(docs, plan);
-        for (const [file, lock] of Object.entries(locks)) check(isDeepStrictEqual(lock, next[file]), `Unrelated npm changes in ${file}`);
+        for (const [file, lock] of Object.entries(locks)) {
+            if (isDeepStrictEqual(lock, next[file])) continue;
+            const keys = new Set([...Object.keys(lock.packages), ...Object.keys(next[file].packages)]);
+            const changed = [...keys].filter(key => !isDeepStrictEqual(lock.packages[key], next[file].packages[key]));
+            throw new Error(`Unrelated npm changes in ${file}: ${JSON.stringify(changed.slice(0, 10))}`);
+        }
         for (const [file, doc] of Object.entries(next)) put(file, doc);
         return Object.keys(next).filter(f => f.endsWith('/package-lock.json')).flatMap(file => {
             const dir = dirname(file);
