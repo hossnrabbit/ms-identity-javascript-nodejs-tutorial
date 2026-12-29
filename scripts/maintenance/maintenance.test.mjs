@@ -59,7 +59,7 @@ function feed(latest = '2.0.0', mutate = () => {}) {
         return response;
     };
 }
-const run = (docs, read) => plan(docs, sha, repo, read);
+const run = (docs, read) => plan(docs, sha, repo, { read });
 
 test('no-op uses locked version rather than treating a semver range as an exact version', async () => {
     assert.equal((await run(fixture(), feed('1.0.0'))).status, 'skip');
@@ -69,17 +69,19 @@ test('a measured audit regression tries one verified older update, never an unau
         ? { name: decodeURIComponent(new URL(url).pathname.slice(1)), versions: { '2.0.0': {}, '1.9.0': {}, '1.8.0': {} } }
         : feed()(url);
     const seen = [];
-    const selected = await plan(fixture(), sha, repo, read, true, (_, p) => {
+    const audit = (_, p) => {
         seen.push(p.updates[0].to);
         return p.updates[0].to === '2.0.0';
-    });
+    };
+    const selected = await plan(fixture(), sha, repo, { read, audit });
     assert.equal(selected.status, 'update', selected.reason);
     assert.deepEqual(seen, ['2.0.0', '1.9.0']);
     assert.equal(selected.evidence.auditFallbackFrom[NODE], '2.0.0');
     assert.equal(selected.evidence.latest[NODE], '1.9.0');
-    assert.equal((await plan(fixture(), sha, repo, read, true, () => true)).status, 'blocked');
+    assert.deepEqual(await plan(fixture(), sha, repo, { read, replay: selected.evidence }), selected);
+    assert.equal((await plan(fixture(), sha, repo, { read, audit: () => true })).status, 'blocked');
     let attempts = 0;
-    const missing = await plan(fixture(), sha, repo, read, true, () => { attempts++; throw Error('audit unavailable'); });
+    const missing = await plan(fixture(), sha, repo, { read, audit: () => { attempts++; throw Error('audit unavailable'); } });
     assert.equal(missing.status, 'blocked');
     assert.equal(attempts, 1);
 });

@@ -22,13 +22,16 @@ for (const path of manifests.flatMap(f => [f, lockPath(f)])) {
 }
 
 // Never apply a patch supplied by another job. Rebuild from this checkout and verified release evidence.
-const candidate = await plan(documents, sha, process.env.GITHUB_REPOSITORY, undefined, command === 'plan', regresses);
-console.log(`${candidate.status}: ${candidate.reason}`);
+const repo = process.env.GITHUB_REPOSITORY;
 if (command === 'plan') {
+    const candidate = await plan(documents, sha, repo, { audit: regresses });
+    console.log(`${candidate.status}: ${candidate.reason}`);
     writeFileSync(file, JSON.stringify(candidate, null, 2), { flag: 'wx' });
     check(candidate.status !== 'blocked', candidate.reason);
 } else {
-    check(candidate.status === 'update' && isDeepStrictEqual(candidate, JSON.parse(readFileSync(file, 'utf8'))),
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    const candidate = await plan(documents, sha, repo, { replay: saved.evidence });
+    check(candidate.status === 'update' && isDeepStrictEqual(candidate, saved),
         'Candidate no longer matches the independently verified plan');
     const { latest, releases } = candidate.evidence;
     const { next, files } = project(documents, latest, releases);

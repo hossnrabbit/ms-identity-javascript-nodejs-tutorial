@@ -164,14 +164,15 @@ export async function overlap(repo, files, read = fetchJson) {
     return null;
 }
 
-export async function plan(documents, baseSha, repo, read = fetchJson, checkPRs = true, audit) {
+export async function plan(documents, baseSha, repo, { read = fetchJson, audit, replay } = {}) {
     const result = { schema: 1, baseSha, repository: repo, status: 'blocked', reason: '', files: [], updates: [], evidence: {} };
     try {
         repository(repo);
         result.inventory = discover(documents);
         result.evidence = await acquire(read);
         let proposal = project(documents, result.evidence.latest, result.evidence.releases);
-        if (proposal.files.length && audit && audit(documents, proposal)) {
+        // Choose once. Each matrix job audits the exact replayed candidate, not a newly selected version.
+        if (proposal.files.length && (replay?.auditFallbackFrom || audit?.(documents, proposal))) {
             const rejected = result.evidence.latest;
             const selectors = { ...rejected };
             for (const name of new Set(proposal.updates.map(u => u.name))) {
@@ -180,13 +181,13 @@ export async function plan(documents, baseSha, repo, read = fetchJson, checkPRs 
             result.evidence = await acquire(read, selectors);
             result.evidence.auditFallbackFrom = rejected;
             proposal = project(documents, result.evidence.latest, result.evidence.releases);
-            check(!proposal.files.length || !audit(documents, proposal), 'Previous stable candidate also regresses the production audit');
+            check(!proposal.files.length || !audit?.(documents, proposal), 'Previous stable candidate also regresses the production audit');
         }
         const { files, updates } = proposal;
         Object.assign(result, { files, updates });
         if (!files.length) return { ...result, status: 'skip', reason: result.evidence.auditFallbackFrom
             ? 'Previous stable candidate is already installed; no safe update to publish' : 'Direct locked dependencies are up to date' };
-        const pr = checkPRs && await overlap(repo, files, read);
+        const pr = !replay && await overlap(repo, files, read);
         return pr ? { ...result, status: 'skip', reason: `Open PR #${pr} overlaps`, overlappingPR: pr }
             : { ...result, status: 'update', reason: 'Verified stable identity release available' };
     } catch (error) {
